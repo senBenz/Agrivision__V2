@@ -13,6 +13,7 @@ Buckets:
 
 import io
 import json
+import shutil
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -31,6 +32,8 @@ class Storage(Protocol):
     def get_bytes(self, bucket: str, key: str) -> bytes: ...
     def exists(self, bucket: str, key: str) -> bool: ...
     def list_keys(self, bucket: str, prefix: str = "") -> list[str]: ...
+    def upload_file(self, bucket: str, key: str, path: Path) -> None: ...
+    def download_file(self, bucket: str, key: str, path: Path) -> None: ...
 
 
 class _Helpers:
@@ -80,6 +83,18 @@ class LocalStorage(_Helpers):
         keys = (p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file())
         return sorted(k for k in keys if k.startswith(prefix))
 
+    def upload_file(self, bucket: str, key: str, path: Path) -> None:
+        target = self._path(bucket, key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+
+    def download_file(self, bucket: str, key: str, path: Path) -> None:
+        source = self._path(bucket, key)
+        if not source.is_file():
+            raise ObjectNotFound(f"{bucket}/{key}")
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, path)
+
 
 class S3Storage(_Helpers):
     def __init__(self, endpoint_url: str, access_key: str, secret_key: str, region: str = "us-east-1"):
@@ -114,6 +129,15 @@ class S3Storage(_Helpers):
         for page in self._client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
             keys.extend(item["Key"] for item in page.get("Contents", []))
         return sorted(keys)
+
+    def upload_file(self, bucket: str, key: str, path: Path) -> None:
+        self._client.upload_file(str(path), bucket, key)  # multipart, streamed from disk
+
+    def download_file(self, bucket: str, key: str, path: Path) -> None:
+        if not self.exists(bucket, key):
+            raise ObjectNotFound(f"{bucket}/{key}")
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._client.download_file(bucket, key, str(path))
 
 
 def storage_for(agent: str):

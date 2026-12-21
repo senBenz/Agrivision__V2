@@ -10,8 +10,11 @@ import hashlib
 import io
 import random
 import re
+import tarfile
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, UnidentifiedImageError
@@ -104,6 +107,49 @@ def split_groups(records: list[Record], shares: dict[str, float], seed: int) -> 
             for record in groups[key]:
                 parts[record.sha256] = side
     return parts
+
+
+# ------------------------------------------------------------------ archives
+# A batch or a dataset split travels as one uncompressed tar of <class folder>/<file> members.
+
+def _member_path(name: str) -> tuple[str, str] | None:
+    """(class folder, file name) for a well-formed member name, None for anything else."""
+    parts = name.split("/")
+    if len(parts) != 2 or any(part in ("", ".", "..") for part in parts):
+        return None
+    return parts[0], parts[1]
+
+
+def write_archive(files: Iterable[tuple[str, bytes]], path: Path) -> None:
+    """files: (member name "<class folder>/<file>", data)."""
+    with tarfile.open(path, "w") as tar:
+        for name, data in files:
+            if _member_path(name) is None:
+                raise ValueError(f"archive member must be <class folder>/<file>: {name!r}")
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+
+def read_archive(path: Path) -> Iterator[tuple[str, str, bytes]]:
+    """Yield (class folder, file name, data); directories and malformed or escaping names are skipped."""
+    with tarfile.open(path, "r") as tar:
+        for member in tar:
+            parts = _member_path(member.name) if member.isfile() else None
+            if parts is None:
+                continue
+            yield parts[0], parts[1], tar.extractfile(member).read()
+
+
+def extract_archive(path: Path, dest: Path) -> list[str]:
+    """Write the archive's images under dest/<class folder>/; return the sorted class folders."""
+    dest = Path(dest)
+    classes = set()
+    for folder, name, data in read_archive(path):
+        (dest / folder).mkdir(parents=True, exist_ok=True)
+        (dest / folder / name).write_bytes(data)
+        classes.add(folder)
+    return sorted(classes)
 
 
 # ------------------------------------------------------------------ model input and statistics

@@ -73,3 +73,17 @@ def test_environment_variables_take_precedence_over_the_env_file(tmp_path, monke
     monkeypatch.setenv("AGENTOPS_UI_SECRET_KEY", "from-env")
 
     assert Settings().credentials_for("ui") == ("from-env", "from-env")
+
+
+def test_file_upload_download_round_trip(storage, tmp_path):
+    source = tmp_path / "in.tar"
+    source.write_bytes(b"archive bytes" * 1000)
+    storage.upload_file("raw", "plantvillage/batch_1.tar", source)
+
+    target = tmp_path / "out" / "copy.tar"
+    storage.download_file("raw", "plantvillage/batch_1.tar", target)
+
+    assert target.read_bytes() == source.read_bytes()
+    assert storage.exists("raw", "plantvillage/batch_1.tar")
+    with pytest.raises(ObjectNotFound):
+        storage.download_file("raw", "nope.tar", tmp_path / "x.tar")

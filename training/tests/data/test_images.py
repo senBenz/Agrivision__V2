@@ -67,3 +67,41 @@ def test_image_stats_keys_and_dark_vs_bright():
     bright = image_stats(_encode(Image.new("RGB", (64, 64), (255, 255, 255)), "PNG"))
     assert set(dark) == {"brightness", "contrast", "mean_r", "mean_g", "mean_b", "sharpness"}
     assert dark["brightness"] < bright["brightness"]
+
+
+# ------------------------------------------------------------------ archives
+
+def _files():
+    return [(f"{c:02d}_class/{i}.jpg", bytes([c, i]) * 50) for c in range(3) for i in range(4)]
+
+
+def test_archive_round_trip(tmp_path):
+    from agentops.agents.data.images import extract_archive, read_archive, write_archive
+
+    path = tmp_path / "batch.tar"
+    write_archive(_files(), path)
+
+    read = sorted((f"{folder}/{name}", data) for folder, name, data in read_archive(path))
+    assert read == sorted(_files())
+    classes = extract_archive(path, tmp_path / "out")
+    assert classes == ["00_class", "01_class", "02_class"]
+    assert (tmp_path / "out" / "01_class" / "2.jpg").read_bytes() == bytes([1, 2]) * 50
+
+
+def test_archive_member_escaping_its_folder_is_ignored(tmp_path):
+    import tarfile
+
+    from agentops.agents.data.images import extract_archive, read_archive
+
+    path = tmp_path / "evil.tar"
+    with tarfile.open(path, "w") as tar:
+        for name, data in [("../evil.jpg", b"x"), ("/abs/evil.jpg", b"y"), ("noclass.jpg", b"z"),
+                           ("00_ok/../../evil.jpg", b"w"), ("00_ok/good.jpg", b"good")]:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+    assert [(f, n) for f, n, _ in read_archive(path)] == [("00_ok", "good.jpg")]
+    assert extract_archive(path, tmp_path / "out") == ["00_ok"]
+    assert not (tmp_path / "evil.jpg").exists()
+    assert sorted(p.name for p in (tmp_path / "out").rglob("*") if p.is_file()) == ["good.jpg"]
