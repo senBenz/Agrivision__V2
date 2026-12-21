@@ -1,37 +1,45 @@
-"""Data agent: raw batch in MinIO -> quality report -> cleaning -> versioned dataset.
+"""Data agent: raw image batch in MinIO -> quality report -> cleaning -> versioned splits.
 
 Tools: read `raw`, write `datasets`. Nothing else.
+
+    datasets/plantvillage/<version>/train.tar, validation.tar, test.tar   images per split
+    datasets/plantvillage/<version>/index.csv     sha256, label, class_folder, split
+    datasets/plantvillage/<version>/classes.json  class folders, in label order
+    datasets/plantvillage/<version>/manifest.json the report below
 """
 
+import csv
 import hashlib
+import io
 import json
+import tempfile
+from collections import Counter
+from contextlib import ExitStack
 from datetime import UTC, datetime
+from pathlib import Path
 
 from loguru import logger as log
 from pydantic import ValidationError
-from sklearn.model_selection import train_test_split
 
 from agentops.agents.data.cleaning import CleaningPlan, apply_plan, rule_based_plan
-from agentops.agents.data.profile import check_usable, load_raw, profile
-from agentops.agents.data.schema import SENSITIVE, TARGET
+from agentops.agents.data.images import ArchiveWriter, read_archive, split_groups
+from agentops.agents.data.profile import check_usable, profile_batch, read_platform_fingerprints
+from agentops.agents.data.schema import DATASET_NAME, PLATFORM_FINGERPRINTS_KEY, SEED, SPLITS, TARGET
 from agentops.shared.contracts import DatasetRef
-from agentops.shared.storage import DATASETS, RAW
+from agentops.shared.storage import DATASETS, RAW, ObjectNotFound
 
-DATASET_NAME = "adult"
-SYSTEM_PROMPT = """You are the Data agent of an MLOps pipeline. You choose how to clean a tabular
-dataset (Adult Income: predict income >50K). Answer ONLY with a JSON object:
-{"drop_duplicates": bool,
- "missing": {"<column>": "median" | "mode" | "unknown" | "drop_rows"},
- "drop_invalid_rows": bool,
- "clip_outliers": ["<numeric column>", ...],
- "reason": "<one sentence>"}
-Prefer keeping rows when few values are missing; drop rows only when the column is the target
-or the missing share is tiny. Never clip capital-gain (99999 is a known census placeholder)."""
+SYSTEM_PROMPT = """You are the Data agent of an MLOps pipeline. You choose how to clean a batch of
+crop leaf photos (PlantVillage, one folder per disease) before training an image classifier.
+Unreadable files, exact copies and images reserved for the platform are always removed.
+Answer ONLY with a JSON object:
+{"drop_near_duplicates": bool, "min_side": <int 32..256>, "reason": "<one sentence>"}
+Near duplicates are flipped/rotated copies of the same leaf: keeping them is fine (the split keeps
+them together); drop them only if they are a large share of the batch."""
 
 
 def _plan(report: dict, llm) -> tuple[CleaningPlan, str]:
     if llm is not None:
-        answer = llm.ask_json(SYSTEM_PROMPT, "Data quality profile:\n" + json.dumps(report, indent=2))
+        answer = llm.ask_json(SYSTEM_PROMPT, "Batch quality profile:\n" + json.dumps(report, indent=2))
         if answer is not None:
             try:
                 return CleaningPlan.model_validate(answer), "llm"
@@ -40,42 +48,73 @@ def _plan(report: dict, llm) -> tuple[CleaningPlan, str]:
     return rule_based_plan(report), "rules"
 
 
+def _platform(storage) -> tuple[set[str], bool]:
+    try:
+        return read_platform_fingerprints(storage.get_bytes(RAW, PLATFORM_FINGERPRINTS_KEY).decode()), True
+    except ObjectNotFound:
+        return set(), False
+
+
 def run_data_agent(raw_key: str, storage, llm=None, author: str = "") -> tuple[DatasetRef, dict]:
-    frame = load_raw(storage.get_bytes(RAW, raw_key))
-    before = profile(frame)
+    with tempfile.TemporaryDirectory(prefix="agentops-data-") as tmp:
+        tmp = Path(tmp)
+        batch = tmp / "batch.tar"
+        storage.download_file(RAW, raw_key, batch)
+        platform, platform_checked = _platform(storage)
 
-    plan, decided_by = _plan(before, llm)
-    clean, actions = apply_plan(frame, plan)
-    check_usable(clean)
-    after = profile(clean)
+        infos, before = profile_batch(batch, platform)
+        check_usable(before["classes"])
+        plan, decided_by = _plan(before, llm)
+        kept, actions = apply_plan(infos, before, plan)
+        per_class = dict(sorted(Counter(r.source for r in kept).items()))
+        check_usable(per_class)
 
-    content = clean.to_csv(index=False).encode()
-    sha256 = hashlib.sha256(content).hexdigest()
-    version = sha256[:12]
-    prefix = f"{DATASET_NAME}/{version}"
+        classes = sorted(per_class)
+        parts = split_groups(kept, SPLITS, SEED)
+        version = hashlib.sha256("".join(sorted(f"{r.sha256} {r.source}\n" for r in kept)).encode()).hexdigest()[:12]
+        prefix = f"{DATASET_NAME}/{version}"
 
-    train, test = train_test_split(clean, test_size=0.2, random_state=42, stratify=clean[TARGET])
-    storage.put_frame(DATASETS, f"{prefix}/train.csv", train)
-    storage.put_frame(DATASETS, f"{prefix}/test.csv", test)
+        by_index = {r.index: r for r in kept}
+        with ExitStack() as stack:
+            writers = {split: stack.enter_context(ArchiveWriter(tmp / f"{split}.tar")) for split in SPLITS}
+            for index, (folder, _, data) in enumerate(read_archive(batch)):
+                record = by_index.get(index)
+                if record is not None:
+                    writers[parts[record.sha256]].add(f"{folder}/{record.sha256[:16]}.{record.ext}", data)
 
-    report = {
-        "source": f"{RAW}/{raw_key}",
-        "sha256": sha256,
-        "version": version,
-        "rows_before": before["rows"],
-        "rows_after": len(clean),
-        "train_rows": len(train),
-        "test_rows": len(test),
-        "profile_before": before,
-        "profile_after": after,
-        "plan": plan.model_dump(),
-        "plan_decided_by": decided_by,
-        "actions": actions,
-        "author": author,
-        "created_at": datetime.now(UTC).isoformat(),
-    }
-    storage.put_json(DATASETS, f"{prefix}/manifest.json", report)
+        index_csv = io.StringIO()
+        writer = csv.writer(index_csv)
+        writer.writerow(["sha256", "label", "class_folder", "split"])
+        for record in kept:
+            writer.writerow([record.sha256, classes.index(record.source), record.source, parts[record.sha256]])
 
-    ref = DatasetRef(bucket=DATASETS, key=f"{prefix}/test.csv", reference_key=f"{prefix}/train.csv",
-                     target_column=TARGET, sensitive_columns=SENSITIVE, version=version)
+        split_counts = {split: dict(sorted(Counter(r.source for r in kept if parts[r.sha256] == split).items()))
+                        for split in SPLITS}
+        report = {
+            "source": f"{RAW}/{raw_key}",
+            "version": version,
+            "images_before": before["images"],
+            "images_after": len(kept),
+            "classes": classes,
+            "split_rows": {split: sum(counts.values()) for split, counts in split_counts.items()},
+            "split_per_class": split_counts,
+            "platform_check": "fingerprints checked" if platform_checked else
+                              f"no {RAW}/{PLATFORM_FINGERPRINTS_KEY}: leaks not checked",
+            "profile_before": before,
+            "plan": plan.model_dump(),
+            "plan_decided_by": decided_by,
+            "actions": actions,
+            "author": author,
+            "created_at": datetime.now(UTC).isoformat(),
+        }
+        # archives first, manifest last: a dataset version only "exists" once its manifest is written
+        for split in SPLITS:
+            storage.upload_file(DATASETS, f"{prefix}/{split}.tar", tmp / f"{split}.tar")
+        storage.put_bytes(DATASETS, f"{prefix}/index.csv", index_csv.getvalue().encode())
+        storage.put_json(DATASETS, f"{prefix}/classes.json", classes)
+        storage.put_json(DATASETS, f"{prefix}/manifest.json", report)
+
+    ref = DatasetRef(bucket=DATASETS, key=f"{prefix}/test.tar", reference_key=f"{prefix}/train.tar",
+                     validation_key=f"{prefix}/validation.tar", target_column=TARGET, sensitive_columns=[],
+                     version=version)
     return ref, report

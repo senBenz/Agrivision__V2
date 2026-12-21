@@ -120,15 +120,31 @@ def _member_path(name: str) -> tuple[str, str] | None:
     return parts[0], parts[1]
 
 
+class ArchiveWriter:
+    """Adds members to a tar one at a time: `with ArchiveWriter(path) as archive: archive.add(name, data)`."""
+
+    def __init__(self, path: Path):
+        self._tar = tarfile.open(path, "w")
+
+    def add(self, name: str, data: bytes) -> None:
+        if _member_path(name) is None:
+            raise ValueError(f"archive member must be <class folder>/<file>: {name!r}")
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        self._tar.addfile(info, io.BytesIO(data))
+
+    def __enter__(self) -> "ArchiveWriter":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._tar.close()
+
+
 def write_archive(files: Iterable[tuple[str, bytes]], path: Path) -> None:
     """files: (member name "<class folder>/<file>", data)."""
-    with tarfile.open(path, "w") as tar:
+    with ArchiveWriter(path) as archive:
         for name, data in files:
-            if _member_path(name) is None:
-                raise ValueError(f"archive member must be <class folder>/<file>: {name!r}")
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
+            archive.add(name, data)
 
 
 def read_archive(path: Path) -> Iterator[tuple[str, str, bytes]]:

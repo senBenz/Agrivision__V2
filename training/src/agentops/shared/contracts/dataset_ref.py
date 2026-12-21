@@ -5,10 +5,11 @@ class DatasetRef(BaseModel):
     """Points to a dataset in object storage (MinIO). Produced by the Data agent."""
 
     bucket: str
-    key: str  # e.g. "churn/v3/test.csv"
+    key: str  # test split, e.g. "plantvillage/<version>/test.tar"
     target_column: str
     sensitive_columns: list[str] = []  # columns used for fairness checks (gender, age, ...)
     reference_key: str | None = None  # training split in the same bucket, used as drift reference
+    validation_key: str | None = None  # validation split (early stopping, tuning), never used by QA
     version: str | None = None
 
     @model_validator(mode="after")

@@ -1,105 +1,137 @@
+import csv
 import io
 
-import numpy as np
-import pandas as pd
 import pytest
 
 from agentops.agents.data.agent import run_data_agent
-from agentops.agents.data.cleaning import CleaningPlan, apply_plan, rule_based_plan
-from agentops.agents.data.profile import DataQualityError, load_raw, profile
+from agentops.agents.data.cleaning import CleaningPlan
+from agentops.agents.data.profile import DataQualityError, profile_batch
+from agentops.agents.data.schema import PLATFORM_FINGERPRINTS_KEY
+from agentops.agents.data.images import fingerprint, read_archive
 from agentops.shared.storage import DATASETS, RAW
-from tests.conftest import FakeLLM
+from tests.conftest import FakeLLM, batch_files, make_image_batch, synthetic_image
+
+RAW_KEY = "plantvillage/batch_1.tar"
 
 
-def dirty(raw: pd.DataFrame) -> pd.DataFrame:
-    frame = pd.concat([raw, raw.tail(30)], ignore_index=True)  # 30 duplicates (untouched rows)
-    frame.loc[:49, "occupation"] = "?"                           # 50 missing
-    frame.loc[60:64, "age"] = -1                                 # 5 impossible ages
-    return frame
+def _seed(storage, batch, platform_lines: list[str] | None = None):
+    storage.upload_file(RAW, RAW_KEY, batch)
+    if platform_lines is not None:
+        storage.put_bytes(RAW, PLATFORM_FINGERPRINTS_KEY, "".join(line + "\n" for line in platform_lines).encode())
 
 
-def to_raw_bytes(frame: pd.DataFrame) -> bytes:
-    return frame.to_csv(index=False).encode()
+def _index(storage, ref):
+    prefix = ref.key.rsplit("/", 1)[0]
+    return list(csv.DictReader(io.StringIO(storage.get_bytes(DATASETS, f"{prefix}/index.csv").decode())))
 
 
-def test_load_raw_turns_question_marks_into_missing_and_target_into_0_1(raw_frame):
-    frame = load_raw(to_raw_bytes(dirty(raw_frame)))
-
-    assert frame["occupation"].isna().sum() == 50
-    assert set(frame["income"].unique()) <= {0, 1}
-
-
-def test_load_raw_rejects_missing_required_column(raw_frame):
-    with pytest.raises(DataQualityError, match="hours-per-week"):
-        load_raw(to_raw_bytes(raw_frame.drop(columns=["hours-per-week"])))
-
-
-def test_profile_counts_problems(raw_frame):
-    report = profile(load_raw(to_raw_bytes(dirty(raw_frame))))
-
-    assert report["duplicates"] == 30
-    assert report["missing"]["occupation"] == 50
-    assert report["invalid"]["age"] == 5
-    assert report["sentinels"]["capital-gain"] > 0  # 99999 placeholder values
+def test_profile_counts_problems(tmp_path):
+    first = batch_files()[0]
+    extra = [
+        ("00_class_0/broken.jpg", b"not an image"),
+        ("00_class_0/copy.jpg", first[1]),                                     # exact copy
+        ("01_class_1/small.jpg", synthetic_image(1, 999, size=40)),             # under MIN_SIDE
+        ("02_class_2/gray.png", synthetic_image(2, 998, mode="L", fmt="PNG")),  # not RGB
+    ]
+    _, report = profile_batch(make_image_batch(tmp_path, extra=extra), platform=set())
+    assert (report["unreadable"], report["exact_duplicates"], report["too_small"], report["not_rgb"]) == (1, 1, 1, 1)
+    assert report["images"] == 124
+    assert report["platform_leaks"] == 0
 
 
-def test_rule_plan_and_apply_produce_clean_data(raw_frame):
-    frame = load_raw(to_raw_bytes(dirty(raw_frame)))
-    plan = rule_based_plan(profile(frame))
+def test_platform_images_never_reach_the_splits(storage, tmp_path):
+    batch = make_image_batch(tmp_path)
+    leaked = [fingerprint(data) for _, data in batch_files()[:3]]
+    _seed(storage, batch, [f"{sha} {dhash:016x}" for sha, dhash, _ in leaked])
 
-    clean, actions = apply_plan(frame, plan)
+    ref, report = run_data_agent(RAW_KEY, storage)
 
-    assert not clean.duplicated().any()
-    assert clean.isna().sum().sum() == 0
-    assert (clean["age"] >= 17).all()
-    assert actions  # every applied step is logged
-
-
-def test_plan_rejects_unknown_action():
-    with pytest.raises(ValueError):
-        CleaningPlan(drop_duplicates=True, missing={"occupation": "delete_column"})
+    assert report["profile_before"]["platform_leaks"] == 3
+    kept = {row["sha256"] for row in _index(storage, ref)}
+    assert not kept & {sha for sha, _, _ in leaked}
+    assert len(kept) == 117
 
 
-def test_agent_versions_dataset_by_hash(storage, raw_frame):
-    storage.put_bytes(RAW, "adult/batch.csv", to_raw_bytes(dirty(raw_frame)))
+def test_class_with_too_few_images_fails(storage, tmp_path):
+    files = [f for f in batch_files() if not (f[0].startswith("01_") and int(f[0].split("_")[-1][:-4]) >= 5)]
+    path = tmp_path / "few.tar"
+    from agentops.agents.data.images import write_archive
+    write_archive(files, path)
+    _seed(storage, path)
 
-    ref, report = run_data_agent("adult/batch.csv", storage, llm=None)
-    again, _ = run_data_agent("adult/batch.csv", storage, llm=None)
-
-    assert ref.version == again.version  # same input -> same hash -> same version
-    assert ref.key == f"adult/{ref.version}/test.csv"
-    assert ref.reference_key == f"adult/{ref.version}/train.csv"
-    assert ref.sensitive_columns == ["sex", "race"]
-    manifest = storage.get_json(DATASETS, f"adult/{ref.version}/manifest.json")
-    assert manifest["sha256"].startswith(ref.version)
-    assert manifest["plan_decided_by"] == "rules"
-    train = storage.get_frame(DATASETS, ref.reference_key)
-    test = storage.get_frame(DATASETS, ref.key)
-    assert len(train) + len(test) == report["rows_after"]
+    with pytest.raises(DataQualityError, match="01_class_1"):
+        run_data_agent(RAW_KEY, storage)
+    assert storage.list_keys(DATASETS) == []
 
 
-def test_agent_uses_valid_llm_plan(storage, raw_frame):
-    storage.put_bytes(RAW, "b.csv", to_raw_bytes(dirty(raw_frame)))
-    llm = FakeLLM({"drop_duplicates": True, "missing": {"occupation": "drop_rows"},
-                   "drop_invalid_rows": True, "clip_outliers": [], "reason": "few rows affected"})
+def test_empty_batch_fails(storage, tmp_path):
+    from agentops.agents.data.images import write_archive
+    path = tmp_path / "empty.tar"
+    write_archive([("00_class_0/broken.jpg", b"not an image")], path)
+    _seed(storage, path)
 
-    _, report = run_data_agent("b.csv", storage, llm=llm)
+    with pytest.raises(DataQualityError, match="no readable images"):
+        run_data_agent(RAW_KEY, storage)
+    assert storage.list_keys(DATASETS) == []
 
+
+def test_grayscale_and_png_are_kept_and_counted(storage, tmp_path):
+    gray = synthetic_image(2, 998, mode="L", fmt="PNG")
+    _seed(storage, make_image_batch(tmp_path, extra=[("02_class_2/gray.png", gray)]))
+
+    ref, report = run_data_agent(RAW_KEY, storage)
+
+    assert report["profile_before"]["not_rgb"] == 1
+    assert fingerprint(gray)[0] in {row["sha256"] for row in _index(storage, ref)}
+
+
+def test_agent_versions_by_content(storage, tmp_path):
+    _seed(storage, make_image_batch(tmp_path))
+    first, report = run_data_agent(RAW_KEY, storage)
+    second, _ = run_data_agent(RAW_KEY, storage)
+    assert first.version == second.version
+
+    rows = _index(storage, first)
+    for folder in ("00_class_0", "01_class_1", "02_class_2"):
+        counts = {split: sum(r["class_folder"] == folder and r["split"] == split for r in rows)
+                  for split in ("train", "validation", "test")}
+        assert abs(counts["train"] - 28) <= 1 and abs(counts["validation"] - 6) <= 1 and abs(counts["test"] - 6) <= 1
+    prefix = first.key.rsplit("/", 1)[0]
+    assert first.key == f"{prefix}/test.tar"
+    assert (first.reference_key, first.validation_key) == (f"{prefix}/train.tar", f"{prefix}/validation.tar")
+    assert storage.get_json(DATASETS, f"{prefix}/classes.json") == ["00_class_0", "01_class_1", "02_class_2"]
+    assert report["plan_decided_by"] == "rules"
+
+    _seed(storage, make_image_batch(tmp_path, drop=1))
+    third, _ = run_data_agent(RAW_KEY, storage)
+    assert third.version != first.version
+
+
+def test_split_archives_hold_the_indexed_images(storage, tmp_path):
+    _seed(storage, make_image_batch(tmp_path))
+    ref, _ = run_data_agent(RAW_KEY, storage)
+    target = tmp_path / "test.tar"
+    storage.download_file(DATASETS, ref.key, target)
+    members = list(read_archive(target))
+    tests = [r for r in _index(storage, ref) if r["split"] == "test"]
+    assert len(members) == len(tests)
+    assert {fingerprint(data)[0] for _, _, data in members} == {r["sha256"] for r in tests}
+
+
+def test_agent_uses_valid_llm_plan(storage, tmp_path):
+    _seed(storage, make_image_batch(tmp_path))
+    llm = FakeLLM({"drop_near_duplicates": True, "min_side": 48, "reason": "strict"})
+    _, report = run_data_agent(RAW_KEY, storage, llm=llm)
     assert report["plan_decided_by"] == "llm"
-    assert report["plan"]["missing"]["occupation"] == "drop_rows"
+    assert report["plan"]["min_side"] == 48
 
 
-def test_agent_falls_back_to_rules_on_invalid_llm_plan(storage, raw_frame):
-    storage.put_bytes(RAW, "b.csv", to_raw_bytes(dirty(raw_frame)))
-    llm = FakeLLM({"drop_duplicates": "maybe", "missing": {"occupation": "explode"}})
-
-    _, report = run_data_agent("b.csv", storage, llm=llm)
-
+def test_agent_falls_back_to_rules_on_invalid_llm_plan(storage, tmp_path):
+    _seed(storage, make_image_batch(tmp_path))
+    _, report = run_data_agent(RAW_KEY, storage, llm=FakeLLM({"min_side": 5000}))
     assert report["plan_decided_by"] == "rules"
 
 
-def test_too_little_data_fails(storage, raw_frame):
-    storage.put_bytes(RAW, "tiny.csv", to_raw_bytes(raw_frame.head(50)))
-
-    with pytest.raises(DataQualityError, match="rows"):
-        run_data_agent("tiny.csv", storage, llm=None)
+def test_plan_rejects_out_of_range_min_side():
+    with pytest.raises(ValueError):
+        CleaningPlan(min_side=5000)

@@ -1,56 +1,83 @@
-"""Load a raw batch and measure its quality problems."""
+"""Read an image batch (tar of <class folder>/<file>) and measure its quality problems."""
 
+import hashlib
 import io
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
 
-import pandas as pd
+from PIL import Image, UnidentifiedImageError
 
-from agentops.agents.data.schema import (
-    MIN_ROWS, NUMERIC, POSITIVE_LABEL, REQUIRED, SENTINELS, TARGET, VALID_RANGES,
-)
+from agentops.agents.data.images import EXTENSIONS, Record, canonical_dhash, read_archive
+from agentops.agents.data.schema import MIN_IMAGES_PER_CLASS, MIN_SIDE
 
 
 class DataQualityError(Exception):
     """The batch cannot be used at all: the pipeline stops."""
 
 
-def load_raw(data: bytes) -> pd.DataFrame:
-    frame = pd.read_csv(io.BytesIO(data), na_values=["?", ""], skipinitialspace=True)
-    missing = [column for column in REQUIRED if column not in frame.columns]
-    if missing:
-        raise DataQualityError(f"required columns missing: {missing}")
-    frame = frame[REQUIRED].copy()
-    labels = frame[TARGET].astype(str).str.strip().str.rstrip(".")  # some UCI files write ">50K."
-    frame[TARGET] = (labels == POSITIVE_LABEL).astype(int)
-    for column in NUMERIC:
-        frame[column] = pd.to_numeric(frame[column], errors="coerce")
-    return frame
+@dataclass(frozen=True)
+class ImageInfo:
+    record: Record             # index = member order, source = class folder
+    width: int | None
+    height: int | None
+    mode: str | None
+    leaked: bool               # also in the platform set: must never be trained on
+
+    @property
+    def readable(self) -> bool:
+        return self.record.dhash is not None
 
 
-def profile(frame: pd.DataFrame) -> dict:
-    """Counts of every problem the cleaning plan can address."""
-    invalid = {
-        column: int(((frame[column] < low) | (frame[column] > high)).sum())
-        for column, (low, high) in VALID_RANGES.items()
+def _inspect(index: int, folder: str, label: int, data: bytes, platform: set[str]) -> ImageInfo:
+    sha = hashlib.sha256(data).hexdigest()
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+            dhash, ext = canonical_dhash(image), EXTENSIONS.get(image.format, "img")
+            width, height, mode = image.width, image.height, image.mode
+    except (UnidentifiedImageError, OSError):
+        dhash = ext = width = height = mode = None
+    leaked = sha in platform or (dhash is not None and f"{dhash:016x}" in platform)
+    record = Record(index=index, source=folder, label=label, sha256=sha, dhash=dhash, ext=ext)
+    return ImageInfo(record, width, height, mode, leaked)
+
+
+def read_platform_fingerprints(text: str) -> set[str]:
+    """Lines "<sha256> <dhash hex>" -> one set holding both kinds of fingerprint."""
+    return {token for line in text.splitlines() for token in line.split()}
+
+
+def profile_batch(path: Path, platform: set[str]) -> tuple[list[ImageInfo], dict]:
+    members = list(read_archive(path))
+    folders = sorted({folder for folder, _, _ in members})
+    labels = {folder: label for label, folder in enumerate(folders)}
+    infos = [_inspect(i, folder, labels[folder], data, platform) for i, (folder, _, data) in enumerate(members)]
+
+    readable = [info for info in infos if info.readable]
+    sha_counts = Counter(info.record.sha256 for info in readable)
+    group_sizes = Counter(info.record.dhash for info in readable)
+    report = {
+        "images": len(infos),
+        "classes": dict(sorted(Counter(info.record.source for info in readable).items())),
+        "unreadable": len(infos) - len(readable),
+        "too_small": sum(min(info.width, info.height) < MIN_SIDE for info in readable),
+        "not_rgb": sum(info.mode != "RGB" for info in readable),
+        "exact_duplicates": sum(count - 1 for count in sha_counts.values()),
+        "near_duplicate_groups": sum(size > 1 for size in group_sizes.values()),
+        "platform_leaks": sum(info.leaked for info in infos),
+        "min_side": min((min(i.width, i.height) for i in readable), default=0),
+        "max_side": max((max(i.width, i.height) for i in readable), default=0),
     }
-    outliers = {}
-    for column in NUMERIC:
-        q1, q3 = frame[column].quantile([0.25, 0.75])
-        spread = q3 - q1
-        if spread > 0:
-            outliers[column] = int(((frame[column] < q1 - 3 * spread) | (frame[column] > q3 + 3 * spread)).sum())
-    return {
-        "rows": len(frame),
-        "duplicates": int(frame.duplicated().sum()),
-        "missing": {column: int(count) for column, count in frame.isna().sum().items() if count},
-        "invalid": {column: count for column, count in invalid.items() if count},
-        "sentinels": {column: int((frame[column] == value).sum()) for column, value in SENTINELS.items()},
-        "outliers": {column: count for column, count in outliers.items() if count},
-        "positive_rate": round(float(frame[TARGET].mean()), 4),
-    }
+    return infos, report
 
 
-def check_usable(frame: pd.DataFrame) -> None:
-    if len(frame) < MIN_ROWS:
-        raise DataQualityError(f"only {len(frame)} rows after cleaning (minimum {MIN_ROWS})")
-    if frame[TARGET].nunique() < 2:
-        raise DataQualityError("target has a single class after cleaning")
+def check_usable(per_class: dict[str, int]) -> None:
+    if not per_class or sum(per_class.values()) == 0:
+        raise DataQualityError("batch has no readable images")
+    small = {folder: count for folder, count in per_class.items() if count < MIN_IMAGES_PER_CLASS}
+    if small:
+        listed = ", ".join(f"{folder} ({count})" for folder, count in small.items())
+        raise DataQualityError(f"classes with fewer than {MIN_IMAGES_PER_CLASS} usable images: {listed}")
+    if len(per_class) < 2:
+        raise DataQualityError("a classifier needs at least 2 classes")

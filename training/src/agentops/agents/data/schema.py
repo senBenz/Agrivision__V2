@@ -1,16 +1,10 @@
-"""Expected shape of an Adult Income batch."""
+"""What an image batch must look like (PlantVillage pipeline batch)."""
 
-TARGET = "income"
-POSITIVE_LABEL = ">50K"
-SENSITIVE = ["sex", "race"]
-NUMERIC = ["age", "fnlwgt", "education-num", "capital-gain", "capital-loss", "hours-per-week"]
-CATEGORICAL = ["workclass", "education", "marital-status", "occupation", "relationship",
-               "race", "sex", "native-country"]
-REQUIRED = NUMERIC + CATEGORICAL + [TARGET]
-
-# values that are impossible for a person: (min, max) inclusive
-VALID_RANGES = {"age": (17, 100), "hours-per-week": (1, 99), "education-num": (1, 16)}
-# placeholder values used by the census instead of a real amount
-SENTINELS = {"capital-gain": 99999}
-
-MIN_ROWS = 1000  # below this the dataset is rejected: too small to train and test reliably
+DATASET_NAME = "plantvillage"
+TARGET = "label"
+# train/validation/test of the batch, per class; the last part takes the remainder
+SPLITS = {"validation": 0.15, "test": 0.15, "train": 0.70}
+SEED = 42
+MIN_IMAGES_PER_CLASS = 20   # below this a class cannot be trained and tested reliably: the batch is rejected
+MIN_SIDE = 64               # smaller images carry too little detail to see a disease
+PLATFORM_FINGERPRINTS_KEY = "plantvillage/platform_fingerprints.txt"  # in the raw bucket
