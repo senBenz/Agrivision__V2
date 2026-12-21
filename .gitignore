@@ -2,6 +2,8 @@
 __pycache__/
 *.py[cod]
 .venv/
+# .venv also as a symlink: training/.venv points outside iCloud
+.venv
 .ipynb_checkpoints/
 
 # Secrets

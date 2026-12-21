@@ -22,20 +22,18 @@ Same seed and revision -> same split. Run:
 
 import argparse
 import csv
-import hashlib
-import io
 import json
 import os
-import random
-import re
 import sys
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from datetime import UTC, datetime
 from multiprocessing import Pool
 from pathlib import Path
 
-from PIL import Image, UnidentifiedImageError
+from agentops.agents.data.images import (  # noqa: F401  (re-exported for the script's tests)
+    Record, canonical_dhash, class_dir, fingerprint, split_groups,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 DATASET_ID = "GVJahnavi/PlantVillage_dataset"
@@ -44,50 +42,6 @@ SOURCE_SPLITS = ("train", "test")
 PLATFORM_SHARE = 0.30
 SEED = 42
 PIPELINE, PLATFORM = "pipeline", "platform"
-EXTENSIONS = {"JPEG": "jpg", "PNG": "png"}
-
-_TRANSFORMS = (None, Image.Transpose.ROTATE_90, Image.Transpose.ROTATE_180, Image.Transpose.ROTATE_270,
-               Image.Transpose.FLIP_LEFT_RIGHT, Image.Transpose.FLIP_TOP_BOTTOM,
-               Image.Transpose.TRANSPOSE, Image.Transpose.TRANSVERSE)
-
-
-@dataclass(frozen=True)
-class Record:
-    index: int          # row in its source split
-    source: str         # "train" or "test"
-    label: int
-    sha256: str
-    dhash: int | None   # None: the file could not be read as an image
-    ext: str | None
-
-
-# ------------------------------------------------------------------ fingerprints
-
-def _dhash(gray: Image.Image) -> int:
-    """64-bit difference hash: is each pixel brighter than its right neighbour (9x8 thumbnail)."""
-    pixels = list(gray.resize((9, 8), Image.Resampling.LANCZOS).get_flattened_data())
-    bits = 0
-    for row in range(8):
-        for col in range(8):
-            bits = (bits << 1) | (pixels[row * 9 + col] > pixels[row * 9 + col + 1])
-    return bits
-
-
-def canonical_dhash(image: Image.Image) -> int:
-    """Smallest dHash over the 8 flips and rotations: equal for a picture and its flipped copy."""
-    gray = image.convert("L").resize((32, 32), Image.Resampling.LANCZOS)
-    return min(_dhash(gray if t is None else gray.transpose(t)) for t in _TRANSFORMS)
-
-
-def fingerprint(data: bytes) -> tuple[str, int | None, str | None]:
-    """(sha256, canonical dHash, file extension); dHash and extension are None if unreadable."""
-    sha = hashlib.sha256(data).hexdigest()
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            image.load()
-            return sha, canonical_dhash(image), EXTENSIONS.get(image.format, "img")
-    except (UnidentifiedImageError, OSError):
-        return sha, None, None
 
 
 def _fingerprint_row(task: tuple[str, int, int, bytes]) -> Record:
@@ -124,38 +78,8 @@ def dedupe(records: list[Record]) -> tuple[list[Record], dict]:
 
 def split_by_group(records: list[Record], platform_share: float = PLATFORM_SHARE,
                    seed: int = SEED) -> dict[str, str]:
-    """sha256 -> PIPELINE or PLATFORM. Images with the same dHash (near copies) are one group:
-    a group goes entirely to one side. Groups are drawn per class, so each class sends
-    `platform_share` of its images to the platform."""
-    groups: dict[int, list[Record]] = defaultdict(list)
-    for record in records:
-        groups[record.dhash].append(record)
-
-    by_class: dict[int, list[int]] = defaultdict(list)
-    for key, members in groups.items():
-        label = Counter(r.label for r in members).most_common(1)[0][0]  # mixed groups are rare
-        by_class[label].append(key)
-
-    rng = random.Random(seed)
-    parts: dict[str, str] = {}
-    for label in sorted(by_class):
-        keys = sorted(by_class[label])  # sorted first: the result must not depend on input order
-        rng.shuffle(keys)
-        target = round(platform_share * sum(len(groups[key]) for key in keys))
-        on_platform = 0
-        for key in keys:
-            side = PLATFORM if on_platform < target else PIPELINE
-            on_platform += len(groups[key]) if side == PLATFORM else 0
-            for record in groups[key]:
-                parts[record.sha256] = side
-    return parts
-
-
-def class_dir(label: int, name: str) -> str:
-    """'07_Corn_maize_Cercospora_leaf_spot_Gray_leaf_spot': label first, so folders sort in
-    label order (image_dataset_from_directory numbers classes alphabetically)."""
-    safe = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9]+", "_", name)).strip("_")
-    return f"{label:02d}_{safe}"
+    """sha256 -> PIPELINE or PLATFORM: `platform_share` of each class, near copies kept together."""
+    return split_groups(records, {PLATFORM: platform_share, PIPELINE: 1 - platform_share}, seed)
 
 
 # ------------------------------------------------------------------ the run
