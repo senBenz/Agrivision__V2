@@ -1,0 +1,21 @@
+[project]
+name = "image-classifier"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "SAAD AAQIL", email = "s.aaqil@mundiapolis.ma" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "opencv-python>=5.1.0.95",
+    "tensorflow>=2.22.0",
+]
+
+[project.scripts]
+image-classifier = "image_classifier:main"
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13.0"]
+build-backend = "uv_build"

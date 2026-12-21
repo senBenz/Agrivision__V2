@@ -1,0 +1,94 @@
+# CI/CD: tests on every push; on main (or by hand) the multi-agent pipeline runs up to the
+# quality gate; the release job deploys to a Kubernetes cluster (kind) only after a person
+# approves it in the "production" environment (Settings > Environments > required reviewers).
+name: MLOps pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      dataset:
+        description: Raw dataset to run (key in the raw bucket)
+        default: adult/batch_1.csv
+      mode:
+        description: agentic or classic
+        default: agentic
+
+env:
+  AGENTOPS_STORAGE_BACKEND: local
+  AGENTOPS_STATE_DIR: var
+  AGENTOPS_LLM_ENABLED: "false"   # no LLM on CI runners: agents use their rule fallback
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: uv run pytest -q
+
+  pipeline:
+    needs: tests
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      run_id: ${{ steps.run.outputs.run_id }}
+      status: ${{ steps.run.outputs.status }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - name: New dataset dropped in object storage
+        run: uv run python scripts/make_batches.py && uv run agentops seed
+      - name: Data, Training, QA agents and quality gate
+        id: run
+        run: |
+          set +e
+          uv run agentops run "${{ inputs.dataset || 'adult/batch_1.csv' }}" --mode "${{ inputs.mode || 'agentic' }}" | tee run.txt
+          code=${PIPESTATUS[0]}
+          echo "run_id=$(head -1 run.txt | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+          echo "status=$(head -1 run.txt | awk '{print $4}')" >> "$GITHUB_OUTPUT"
+          { echo '## Pipeline run'; echo '```'; cat run.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pipeline-state
+          path: var/
+          include-hidden-files: true
+
+  release:
+    needs: pipeline
+    if: needs.pipeline.outputs.status == 'waiting_approval'
+    runs-on: ubuntu-latest
+    environment: production   # the human approval: GitHub waits for a required reviewer
+    env:
+      AGENTOPS_KUBE_CLUSTER: kind
+      AGENTOPS_KUBE_CONTEXT: kind-agentops
+      AGENTOPS_IMAGE_REGISTRY: local
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - uses: actions/download-artifact@v4
+        with:
+          name: pipeline-state
+          path: var/
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: agentops
+      - name: Release agent (canary, smoke test, promote or roll back)
+        run: |
+          uv run agentops decide "${{ needs.pipeline.outputs.run_id }}" --approve \
+            --by "${{ github.triggering_actor }}" --comment "approved in GitHub environment production" | tee release.txt
+          { echo '## Release'; echo '```'; cat release.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          kubectl --context kind-agentops -n agentops get deployments,pods
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-state
+          path: var/
+          include-hidden-files: true

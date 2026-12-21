@@ -1,0 +1,38 @@
+# Rendered twice by the release agent: TRACK=stable (3 replicas) and TRACK=canary (1 replica).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: adult-income-${TRACK}
+  namespace: ${NAMESPACE}
+  labels:
+    app: adult-income
+    track: ${TRACK}
+spec:
+  replicas: ${REPLICAS}
+  selector:
+    matchLabels:
+      app: adult-income
+      track: ${TRACK}
+  template:
+    metadata:
+      labels:
+        app: adult-income
+        track: ${TRACK}
+    spec:
+      containers:
+        - name: model
+          image: ${IMAGE}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 3
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 100m, memory: 200Mi}
+            limits: {cpu: 500m, memory: 400Mi}

@@ -1,0 +1,90 @@
+"""Command line: agentops <command>.
+
+    seed                          upload data/batches/*.csv to the raw bucket (adult/<name>.csv)
+    run <raw key> [--mode M]      run the pipeline until the quality gate / human approval
+    decide <run id> --approve|--reject --by NAME [--comment TEXT]
+    status <run id>               print a run's status and events
+    ui [--port 8501]              start the web interface
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from agentops.shared.storage import RAW, storage_for
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="agentops")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("seed")
+    run = commands.add_parser("run")
+    run.add_argument("raw_key")
+    run.add_argument("--mode", choices=["agentic", "classic"], default="agentic")
+    decide = commands.add_parser("decide")
+    decide.add_argument("run_id")
+    choice = decide.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--approve", action="store_true")
+    choice.add_argument("--reject", action="store_true")
+    decide.add_argument("--by", required=True)
+    decide.add_argument("--comment", default="")
+    status = commands.add_parser("status")
+    status.add_argument("run_id")
+    ui = commands.add_parser("ui")
+    ui.add_argument("--port", type=int, default=8501)
+    args = parser.parse_args(argv)
+
+    if args.command == "seed":
+        storage = storage_for("ui")
+        for path in sorted((ROOT / "data" / "batches").glob("*.csv")):
+            storage.put_bytes(RAW, f"adult/{path.name}", path.read_bytes())
+            print(f"uploaded {RAW}/adult/{path.name}")
+        return 0
+
+    if args.command == "ui":
+        import uvicorn
+        uvicorn.run("agentops.ui.app:app", host="127.0.0.1", port=args.port)
+        return 0
+
+    from agentops.wiring import build_pipeline
+    pipeline = build_pipeline()
+
+    if args.command == "run":
+        run_id = pipeline.start(args.raw_key, mode=args.mode)
+        record = pipeline.deps.runstore.get(run_id)
+        _print(record)
+        return 0 if record["status"] in ("waiting_approval", "deployed") else 1
+
+    if args.command == "decide":
+        pipeline.decide(args.run_id, approved=args.approve, by=args.by, comment=args.comment)
+        record = pipeline.deps.runstore.get(args.run_id)
+        _print(record)
+        return 0 if record["status"] in ("deployed", "rejected") else 1
+
+    record = pipeline.deps.runstore.get(args.run_id)
+    if record is None:
+        print(f"unknown run {args.run_id}", file=sys.stderr)
+        return 1
+    _print(record)
+    return 0
+
+
+def _print(record: dict) -> None:
+    print(f"run {record['run_id']} [{record['mode']}] {record['status']}")
+    for event in record["state"].get("events", []):
+        print(f"  {event['agent']:<9} {event['level']:<5} {event['seconds']:>6.1f}s  {event['message']}")
+    gate = record["state"].get("gate")
+    if gate:
+        failed = [r["name"] for r in gate["results"] if not r["passed"]]
+        print(f"  gate decision: {gate['decision']}" + (f" (failed: {', '.join(failed)})" if failed else ""))
+    if record["state"].get("error"):
+        print(f"  error: {record['state']['error']}")
+    if record["state"].get("stats"):
+        print("  stats: " + json.dumps(record["state"]["stats"]))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

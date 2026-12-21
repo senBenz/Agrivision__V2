@@ -1,0 +1,28 @@
+# QA agent configuration (classic pipeline, and fallback for the agentic one).
+# Model test suite options: see src/agentops/agents/qa/model_tests/README.md
+
+model_tests:
+  # the model must not use these columns: shuffling them must change no prediction
+  invariant_features: [sex, race, fnlwgt]
+  invariance_tolerance: 0.0
+  # domain knowledge: raising these must not lower the predicted chance of earning >50K
+  directional:
+    - {feature: education-num, expect: increase}
+    - {feature: hours-per-week, expect: increase}
+    - {feature: capital-gain, expect: increase}
+  # measurement noise only where it is realistic (not on capital-gain: 0 for 90% of people)
+  noise_features: [age, hours-per-week]
+  noise_level: 0.05
+  max_flip_rate: 0.05
+  max_latency_ms: 200
+  max_ms_per_row: 5
+
+regression:
+  max_relative_drop: 0.02
+
+fairness:
+  max_disparity: 0.10
+  min_group_size: 100  # smaller race groups (~80 people per test set) give noisy gaps
+
+drift:
+  drift_share: 0.5

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% set active = "runs" %}
+{% block head %}{% if runs and runs[0].status == "running" %}<meta http-equiv="refresh" content="4">{% endif %}{% endblock %}
+{% block content %}
+<h1>Runs</h1>
+
+<form class="start" method="post" action="/runs">
+  <label>Dataset
+    <select name="raw_key" required>
+      {% for key in datasets %}<option value="{{ key }}">{{ key }}</option>{% endfor %}
+    </select>
+  </label>
+  <fieldset>
+    <legend>Pipeline</legend>
+    <label class="inline"><input type="radio" name="mode" value="agentic" checked> Agentic</label>
+    <label class="inline"><input type="radio" name="mode" value="classic"> Classic</label>
+  </fieldset>
+  <button class="primary" type="submit" {% if not datasets %}disabled{% endif %}>Start run</button>
+</form>
+{% if not datasets %}
+<p class="note">No dataset in the raw bucket yet. Upload one with <code>agentops seed</code>.</p>
+{% endif %}
+
+{% if runs %}
+<table class="list">
+  <thead><tr><th>Run</th><th>Pipeline</th><th>Dataset</th><th>Status</th><th>Started (UTC)</th></tr></thead>
+  <tbody>
+  {% for run in runs %}
+    <tr>
+      <td><a href="/runs/{{ run.run_id }}">{{ run.run_id }}</a></td>
+      <td>{{ run.mode | capitalize }}</td>
+      <td>{{ run.dataset_key }}</td>
+      <td><span class="status status-{{ run.status }}">{{ status_label(run.status) }}</span></td>
+      <td class="num">{{ run.created_at[:16] | replace("T", " ") }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="note">No runs yet. Choose a dataset and start the first run.</p>
+{% endif %}
+{% endblock %}

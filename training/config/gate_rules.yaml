@@ -1,0 +1,22 @@
+# Quality gate: declarative promotion criteria, applied to QAReport.metrics.
+#
+# severity "block"  -> a failed rule rejects the model (no human can override it)
+# severity "review" -> a failed rule marks the run high risk; a human must look before approving
+# when_missing      -> outcome when QA did not produce the metric (default: fail)
+#
+# Whatever the outcome, deployment to production always waits for a human approval.
+version: 2
+rules:
+  # performance
+  - {name: min_accuracy,         metric: accuracy,                            op: ">=", value: 0.80, severity: block}
+  - {name: min_roc_auc,          metric: roc_auc,                             op: ">=", value: 0.85, severity: block}
+  - {name: no_regression,        metric: accuracy_delta_vs_prod,              op: ">=", value: -0.01, severity: block, when_missing: pass}
+  # behaviour: invariance, direction, robustness, edge cases, latency
+  - {name: model_tests_pass,     metric: pytest_failed,                       op: "==", value: 0,    severity: block}
+  # fairness: never worse than production, never above an absolute ceiling,
+  # and a human must review anything above the target
+  - {name: fairness_no_regression, metric: demographic_parity_increase_vs_prod, op: "<=", value: 0.03, severity: block, when_missing: pass}
+  - {name: fairness_ceiling,     metric: demographic_parity_diff,             op: "<=", value: 0.25, severity: block}
+  - {name: fairness_target,      metric: demographic_parity_diff,             op: "<=", value: 0.10, severity: review}
+  # data: the model is evaluated on data that looks like what it was trained on
+  - {name: limited_drift,        metric: drifted_columns_share,               op: "<",  value: 0.15, severity: review, when_missing: pass}

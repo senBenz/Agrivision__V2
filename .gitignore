@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.ipynb_checkpoints/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Datasets and splits (downloaded or generated, far too big for git)
+/data/
+/training/data/
+
+# Tools and OS
+.claude-flow/
+.dist/
+.DS_Store

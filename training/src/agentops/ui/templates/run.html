@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% set active = "runs" %}
+{% block title %}Run {{ run.run_id }}{% endblock %}
+{% block head %}{% if run.status == "running" %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% block content %}
+<h1>Run {{ run.run_id }}</h1>
+<p class="lead">
+  <span class="status status-{{ run.status }}">{{ status_label(run.status) }}</span>
+  {{ run.mode | capitalize }} pipeline on {{ run.dataset_key }}
+  {%- if state.stats %}, {{ "%.1f" | format(state.stats.seconds) }} s
+  {%- if state.stats.llm_prompts %}, {{ state.stats.llm_prompts }} questions to the LLM{% endif %}{% endif %}
+</p>
+
+<ol class="track">
+  {% for stage in stages %}
+  <li class="stage stage-{{ stage.state }}">
+    <span class="stage-name">{{ stage.label }}</span>
+    <span class="stage-note">{% if stage.event %}{{ stage.event.message }}{% elif stage.state == "current" %}In progress{% else %}Not started{% endif %}</span>
+  </li>
+  {% endfor %}
+</ol>
+
+{% if state.error %}
+<div class="panel panel-bad"><h2>The pipeline stopped</h2><p>{{ state.error }}</p></div>
+{% endif %}
+
+{% if run.status == "waiting_approval" %}
+<section class="panel panel-decide" id="decision">
+  <h2>Approval needed before production</h2>
+  <p>The quality gate rated this model <strong>{{ state.gate.decision | replace("_", " ") }}</strong>.
+    {% set failed = state.gate.results | rejectattr("passed") | list %}
+    {% if failed %}Rules to review: {{ failed | map(attribute="name") | join(", ") }}.{% else %}Every rule passed.{% endif %}
+    Approving deploys version {{ state.model.version }} as a canary, then to all pods if it stays healthy.</p>
+  <form method="post" action="/runs/{{ run.run_id }}/decision" class="decide">
+    <label>Your name <input name="by" required autocomplete="name"></label>
+    <label class="grow">Comment <input name="comment" placeholder="Optional"></label>
+    <button class="approve" name="decision" value="approve">Approve and deploy</button>
+    <button class="reject" name="decision" value="reject">Reject</button>
+  </form>
+</section>
+{% endif %}
+
+{% if state.approval %}
+<p class="note">{{ "Approved" if state.approval.approved else "Rejected" }} by {{ state.approval.by }}
+  on {{ state.approval.at[:16] | replace("T", " ") }} UTC{% if state.approval.comment %}: “{{ state.approval.comment }}”{% endif %}.</p>
+{% endif %}
+
+{% if state.data_report %}{% set d = state.data_report %}
+<section>
+  <h2>Data</h2>
+  <dl class="facts">
+    <div><dt>Rows</dt><dd class="num">{{ d.rows_before }} received, {{ d.rows_after }} kept</dd></div>
+    <div><dt>Dataset version</dt><dd><code>{{ d.version }}</code> (SHA-256)</dd></div>
+    <div><dt>Train / test</dt><dd class="num">{{ d.train_rows }} / {{ d.test_rows }}</dd></div>
+    <div><dt>Cleaning plan</dt><dd>{{ "Proposed by the LLM" if d.plan_decided_by == "llm" else "Fixed rules" }}{% if d.plan.reason %}: {{ d.plan.reason }}{% endif %}</dd></div>
+  </dl>
+  {% if d.actions %}<ul class="plain">{% for a in d.actions %}<li>{{ a }}</li>{% endfor %}</ul>{% endif %}
+</section>
+{% endif %}
+
+{% if state.training_report %}{% set t = state.training_report %}
+<section>
+  <h2>Training</h2>
+  <dl class="facts">
+    <div><dt>Model</dt><dd>{{ t.config.model | replace("_", " ") }} v{{ t.version }}</dd></div>
+    <div><dt>Parameters</dt><dd>{% for k, v in t.config.params.items() %}{{ k }} {{ v }}{% if not loop.last %}, {% endif %}{% else %}defaults{% endfor %}</dd></div>
+    <div><dt>Chosen by</dt><dd>{{ "LLM" if t.config_decided_by == "llm" else "Fixed rules" }}</dd></div>
+    <div><dt>MLflow run</dt><dd><code>{{ t.mlflow_run_id[:12] }}</code></dd></div>
+  </dl>
+</section>
+{% endif %}
+
+{% if state.qa_report %}{% set q = state.qa_report %}
+<section>
+  <h2>QA</h2>
+  <p>{{ q.summary }}</p>
+  <table class="list">
+    <thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead>
+    <tbody>
+    {% for c in q.checks %}
+      <tr>
+        <td>{{ c.name | replace("_", " ") | capitalize }}</td>
+        <td><span class="status {{ 'status-skipped' if c.skipped else ('status-ok' if c.passed else 'status-failed') }}">{{ "Skipped" if c.skipped else ("Passed" if c.passed else "Failed") }}</span></td>
+        <td>
+          {%- if c.name == "regression" -%}{% if c.details.baseline is none and c.details.baseline_version is not defined %}First model, nothing to compare with{% else %}Compared with v{{ c.details.baseline_version }}{% if c.details.regressions %}, worse on {{ c.details.regressions | join(", ") }}{% endif %}{% endif %}
+          {%- elif c.name == "model_tests" -%}{% for f in c.details.failures %}{{ f.test.split("::")[-1] }}{% if not loop.last %}, {% endif %}{% else %}All behavioural tests passed{% endfor %}
+          {%- elif c.name == "drift" -%}{% set drifted = c.details.columns | dictsort | selectattr("1.drifted") | map("first") | list %}{{ drifted | join(", ") if drifted else "No column drifted" }}{% if has_drift_report %} (<a href="/runs/{{ run.run_id }}/drift">Evidently report</a>){% endif %}
+          {%- elif c.name == "fairness" and not c.skipped -%}{% for col, info in c.details.columns.items() %}{{ col }}: parity gap {{ "%.3f" | format(info.demographic_parity_diff) if info.demographic_parity_diff is defined else "n/a" }}{% if not loop.last %}; {% endif %}{% endfor %}
+          {%- endif -%}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if state.gate %}
+<section>
+  <h2>Quality gate</h2>
+  <table class="list">
+    <thead><tr><th>Rule</th><th>Metric</th><th class="num">Value</th><th>Required</th><th>If it fails</th><th>Result</th></tr></thead>
+    <tbody>
+    {% for r in state.gate.results %}
+      <tr>
+        <td>{{ r.name }}</td>
+        <td>{{ r.metric }}</td>
+        <td class="num">{{ "%.3f" | format(r.actual) if r.actual is not none else "not measured" }}</td>
+        <td>{{ r.expected }}</td>
+        <td>{{ "Reject" if r.severity == "block" else "Human review" }}</td>
+        <td><span class="status {{ 'status-ok' if r.passed else ('status-failed' if r.severity == 'block' else 'status-review') }}">{{ "Passed" if r.passed else "Failed" }}</span></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if state.release %}{% set r = state.release %}
+<section>
+  <h2>Release</h2>
+  <dl class="facts">
+    <div><dt>Image</dt><dd><code>{{ r.image }}</code></dd></div>
+    <div><dt>Outcome</dt><dd>{{ r.outcome | replace("_", " ") | capitalize }}{% if r.error %}: {{ r.error }}{% endif %}</dd></div>
+    {% if r.smoke_test %}<div><dt>Canary smoke test</dt><dd class="num">{{ "%.0f" | format(r.smoke_test.latency_ms) }} ms for {{ r.smoke_test.predictions | length }} predictions</dd></div>{% endif %}
+  </dl>
+  <table class="list">
+    <thead><tr><th>Step</th><th>Result</th><th class="num">Seconds</th></tr></thead>
+    <tbody>{% for s in r.steps %}<tr><td>{{ s.step }}</td><td>{{ s.result }}</td><td class="num">{{ "%.1f" | format(s.seconds) }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% if r.notes %}<p>{{ r.notes }}</p>{% endif %}
+</section>
+{% endif %}
+
+{% if state.events %}
+<section>
+  <h2>Timeline</h2>
+  <table class="list">
+    <thead><tr><th>Time (UTC)</th><th>Agent</th><th>What happened</th><th class="num">Seconds</th></tr></thead>
+    <tbody>
+    {% for e in state.events %}
+      <tr class="{{ 'row-bad' if e.level == 'error' }}"><td class="time">{{ e.at[11:19] }}</td><td>{{ agent_label(e.agent) }}</td><td>{{ e.message }}</td><td class="num">{{ "%.1f" | format(e.seconds) }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+{% endblock %}

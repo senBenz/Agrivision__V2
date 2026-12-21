@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% set active = "models" %}
+{% block title %}Models{% endblock %}
+{% block content %}
+<h1>Models</h1>
+<p class="lead">Registry stored in MinIO. Only the release agent can change the production version, after a human approval.</p>
+{% if versions %}
+<table class="list">
+  <thead><tr><th>Version</th><th>Model</th><th class="num">Accuracy</th><th class="num">ROC AUC</th><th>Dataset</th><th>Commit</th><th>Author</th><th>Status</th></tr></thead>
+  <tbody>
+  {% for m in versions %}
+    <tr>
+      <td>v{{ m.version }}</td>
+      <td>{{ m.config.model | replace("_", " ") if m.config else "" }}</td>
+      <td class="num">{{ "%.3f" | format(m.metrics.accuracy) if m.metrics else "" }}</td>
+      <td class="num">{{ "%.3f" | format(m.metrics.roc_auc) if m.metrics and m.metrics.roc_auc is defined else "" }}</td>
+      <td><code>{{ m.dataset.version if m.dataset else "" }}</code></td>
+      <td><code>{{ (m.git_commit or "")[:8] }}</code></td>
+      <td>{{ m.author }}</td>
+      <td>{% if production and production.version == m.version %}<span class="status status-deployed">In production</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="note">No model registered yet. A run registers one after the training step.</p>
+{% endif %}
+{% endblock %}

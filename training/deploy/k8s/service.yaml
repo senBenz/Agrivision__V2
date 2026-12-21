@@ -1,0 +1,12 @@
+# One Service for both tracks: traffic is shared by pod count (3 stable + 1 canary = 25% canary).
+apiVersion: v1
+kind: Service
+metadata:
+  name: adult-income
+  namespace: ${NAMESPACE}
+spec:
+  selector:
+    app: adult-income
+  ports:
+    - port: 80
+      targetPort: 8000
