@@ -1,4 +1,4 @@
-"""Training agent: versioned dataset -> trained pipeline -> MLflow run -> registry version.
+"""Training agent: versioned image dataset -> trained Keras model -> MLflow run -> registry version.
 
 Tools: read `datasets`, write `registry` (new versions only), MLflow. Nothing else.
 """
@@ -7,24 +7,27 @@ import json
 import os
 import platform
 import subprocess
+import tempfile
+from collections import Counter
+from pathlib import Path
 
 import mlflow
-import sklearn
+import numpy as np
 from loguru import logger as log
 from pydantic import ValidationError
-from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
+from sklearn.metrics import accuracy_score, f1_score
 
-from agentops.agents.training.pipeline import (
-    DEFAULT_CONFIG, FEATURES, PARAM_SPACE, SEED, ModelConfig, build_pipeline,
-)
+from agentops.agents.data.images import extract_archive
+from agentops.agents.training.pipeline import DEFAULT_CONFIG, PARAM_SPACE, SEED, ModelConfig, build_model
 from agentops.shared.contracts import DatasetRef, ModelRef, TaskType
 from agentops.shared.storage import DATASETS
 
-EXPERIMENT = "adult-income"
-SYSTEM_PROMPT = f"""You are the Training agent of an MLOps pipeline (binary classification:
-income >50K on tabular census data). Choose ONE model and its hyper-parameters.
-Allowed models and parameter ranges: {json.dumps(PARAM_SPACE)}.
-Answer ONLY with JSON: {{"model": "<name>", "params": {{...}}, "reason": "<one sentence>"}}"""
+EXPERIMENT = "crop-disease"
+SYSTEM_PROMPT = f"""You are the Training agent of an MLOps pipeline. The model classifies crop leaf
+photos into diseases (PlantVillage, transfer learning on CPU). Choose ONE backbone and its settings.
+Allowed values: {json.dumps(PARAM_SPACE)}. Keep image_size 224. Smaller backbones train faster on CPU.
+Answer ONLY with JSON: {{"backbone": "<name>", "learning_rate": <float>, "epochs": <int>,
+"batch_size": <int>, "dropout": <float>, "fine_tune_layers": <int>, "reason": "<one sentence>"}}"""
 
 
 def configure_mlflow() -> None:
@@ -49,65 +52,106 @@ def git_commit() -> str:
         return "unknown"
 
 
-def _config(llm, context: dict) -> tuple[ModelConfig, str]:
+def _config(llm, context: dict, base: ModelConfig) -> tuple[ModelConfig, str]:
+    """The LLM may replace the base config with a valid one; otherwise the base config is used."""
     if llm is not None:
         answer = llm.ask_json(SYSTEM_PROMPT, "Context:\n" + json.dumps(context, indent=2))
         if answer is not None:
             try:
-                return ModelConfig.model_validate(answer), "llm"
+                return ModelConfig.model_validate({**base.model_dump(), **answer}), "llm"
             except ValidationError as error:
                 log.warning(f"Training agent: LLM config rejected ({error.error_count()} errors), using default")
-    return DEFAULT_CONFIG.model_copy(deep=True), "rules"
+    return base.model_copy(deep=True), "rules"
 
 
-def run_training_agent(dataset: DatasetRef, storage, registry, llm=None, author: str = "") -> tuple[ModelRef, dict]:
-    train = storage.get_frame(DATASETS, dataset.reference_key)
-    test = storage.get_frame(DATASETS, dataset.key)
-    target = dataset.target_column
+def _image_dataset(folder: Path, classes: list[str], config: ModelConfig, shuffle: bool):
+    import keras
+    import tensorflow as tf
 
+    dataset = keras.utils.image_dataset_from_directory(
+        folder, labels="inferred", label_mode="int", class_names=classes, color_mode="rgb",
+        image_size=(config.image_size, config.image_size), interpolation="bilinear",
+        batch_size=config.batch_size, shuffle=shuffle, seed=SEED, verbose=False)
+    return dataset.prefetch(tf.data.AUTOTUNE)
+
+
+def run_training_agent(dataset: DatasetRef, storage, registry, llm=None, author: str = "",
+                       config: ModelConfig | None = None) -> tuple[ModelRef, dict]:
+    """`config` is the configuration used when no LLM answers validly (default: DEFAULT_CONFIG)."""
+    import keras
+    import tensorflow as tf
+
+    prefix = dataset.key.rsplit("/", 1)[0]
+    classes = storage.get_json(DATASETS, f"{prefix}/classes.json")
     production = registry.production()
-    context = {
-        "train_rows": len(train),
-        "positive_rate": round(float(train[target].mean()), 3),
-        "features": FEATURES,
-        "production_model": registry.metadata(production["version"]).get("config") if production else None,
-        "production_metrics": registry.metadata(production["version"]).get("metrics") if production else None,
-    }
-    config, decided_by = _config(llm, context)
 
-    pipeline = build_pipeline(config)
-    pipeline.fit(train[FEATURES], train[target])
-    y_pred = pipeline.predict(test[FEATURES])
-    y_score = pipeline.predict_proba(test[FEATURES])[:, 1]
+    with tempfile.TemporaryDirectory(prefix="agentops-train-") as tmp:
+        folders = {}
+        for split, key in (("train", dataset.reference_key), ("validation", dataset.validation_key),
+                           ("test", dataset.key)):
+            storage.download_file(DATASETS, key, Path(tmp) / f"{split}.tar")
+            extract_archive(Path(tmp) / f"{split}.tar", Path(tmp) / split)
+            folders[split] = Path(tmp) / split
+
+        counts = {folder: len(list((folders["train"] / folder).glob("*"))) for folder in classes}
+        context = {
+            "train_images": sum(counts.values()),
+            "classes": len(classes),
+            "smallest_class": min(counts.values()),
+            "production_config": registry.metadata(production["version"]).get("config") if production else None,
+            "production_metrics": registry.metadata(production["version"]).get("metrics") if production else None,
+        }
+        config, decided_by = _config(llm, context, config or DEFAULT_CONFIG)
+
+        train = _image_dataset(folders["train"], classes, config, shuffle=True)
+        validation = _image_dataset(folders["validation"], classes, config, shuffle=False)
+        test = _image_dataset(folders["test"], classes, config, shuffle=False)
+
+        total = sum(counts.values())
+        class_weight = {i: total / (len(classes) * max(counts[c], 1)) for i, c in enumerate(classes)}
+        model = build_model(config, len(classes))
+        model.compile(optimizer=keras.optimizers.Adam(config.learning_rate),
+                      loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+        history = model.fit(train, validation_data=validation, epochs=config.epochs, class_weight=class_weight,
+                            shuffle=False,  # the tf.data dataset already reshuffles every epoch
+                            callbacks=[keras.callbacks.EarlyStopping(monitor="val_loss", patience=3,
+                                                                     restore_best_weights=True)],
+                            verbose=0)
+
+        y_true = np.concatenate([labels.numpy() for _, labels in test])
+        y_pred = model.predict(test, verbose=0).argmax(axis=1)
     metrics = {
-        "accuracy": float(accuracy_score(test[target], y_pred)),
-        "f1": float(f1_score(test[target], y_pred, average="macro")),
-        "roc_auc": float(roc_auc_score(test[target], y_score)),
+        "accuracy": float(accuracy_score(y_true, y_pred)),
+        "f1": float(f1_score(y_true, y_pred, average="macro")),
     }
 
     commit = git_commit()
     configure_mlflow()
     mlflow.set_experiment(EXPERIMENT)
     with mlflow.start_run() as run:
-        mlflow.log_params({"model": config.model, "seed": SEED, **config.params})
+        mlflow.log_params({**config.model_dump(), "seed": SEED, "classes": len(classes)})
         mlflow.log_metrics(metrics)
         mlflow.set_tags({"dataset_version": dataset.version, "git_commit": commit,
                          "author": author, "config_decided_by": decided_by})
 
-    version = registry.register(pipeline, {
+    version = registry.register(model, {
         "task_type": TaskType.CLASSIFICATION.value,
         "dataset": dataset.model_dump(),
         "config": config.model_dump(),
         "metrics": metrics,
-        "features": FEATURES,
+        "classes": classes,
+        "image_size": config.image_size,
+        "train_images_per_class": counts,
+        "history": {name: [float(v) for v in values] for name, values in history.history.items()},
         "git_commit": commit,
         "author": author,
         "mlflow_run_id": run.info.run_id,
-        "sklearn_version": sklearn.__version__,
+        "tensorflow_version": tf.__version__,
         "python_version": platform.python_version(),
     })
     model_ref = ModelRef(model_uri=f"registry://{registry.model_name}/v{version}",
                          task_type=TaskType.CLASSIFICATION, run_id=run.info.run_id, version=str(version))
     report = {"version": version, "config": config.model_dump(), "config_decided_by": decided_by,
-              "metrics": metrics, "mlflow_run_id": run.info.run_id, "git_commit": commit}
+              "metrics": metrics, "epochs_run": len(history.history["loss"]),
+              "mlflow_run_id": run.info.run_id, "git_commit": commit}
     return model_ref, report

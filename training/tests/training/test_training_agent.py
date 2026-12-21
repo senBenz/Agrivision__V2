@@ -1,73 +1,102 @@
+import numpy as np
 import pytest
 
 from agentops.agents.data.agent import run_data_agent
+from agentops.agents.data.images import load_for_model, read_archive
 from agentops.agents.training.agent import run_training_agent
-from agentops.agents.training.pipeline import DEFAULT_CONFIG, FEATURES, ModelConfig, build_pipeline
+from agentops.agents.training.pipeline import BACKBONES, ModelConfig, build_model
 from agentops.shared.registry import ModelRegistry
-from agentops.shared.storage import RAW
-from tests.conftest import FakeLLM
+from agentops.shared.storage import DATASETS, RAW
+from tests.conftest import FakeLLM, make_image_batch
+
+# small and fast: no download, 64 px, 2 epochs
+QUICK = ModelConfig(backbone="simple_cnn", epochs=2, batch_size=16, image_size=64)
 
 
 @pytest.fixture
-def dataset(storage, raw_frame, tmp_path, monkeypatch):
+def dataset(storage, tmp_path, monkeypatch):
     monkeypatch.setenv("MLFLOW_TRACKING_URI", (tmp_path / "mlruns").as_uri())
-    storage.put_bytes(RAW, "batch.csv", raw_frame.to_csv(index=False).encode())
-    ref, _ = run_data_agent("batch.csv", storage)
+    storage.upload_file(RAW, "plantvillage/batch_1.tar", make_image_batch(tmp_path))
+    ref, _ = run_data_agent("plantvillage/batch_1.tar", storage)
     return ref
 
 
-def test_sensitive_and_id_like_columns_are_not_features():
-    assert not {"sex", "race", "fnlwgt", "education", "income"} & set(FEATURES)
-
-
-def test_config_rejects_unknown_model_and_out_of_range_params():
+def test_config_rejects_unknown_backbone_and_out_of_range_params():
     with pytest.raises(ValueError):
-        ModelConfig(model="neural_net")
+        ModelConfig(backbone="resnet152")
     with pytest.raises(ValueError):
-        ModelConfig(model="random_forest", params={"n_estimators": 100000})
+        ModelConfig(backbone="mobilenet_v3_small", learning_rate=1.0)
+    with pytest.raises(ValueError):
+        ModelConfig(backbone="mobilenet_v3_small", epochs=500)
 
 
-def test_training_is_reproducible(storage, dataset):
-    registry = ModelRegistry(storage, "adult-income")
+def test_simple_cnn_never_uses_pretrained_weights():
+    assert ModelConfig(backbone="simple_cnn").weights is None
 
-    first, _ = run_training_agent(dataset, storage, registry, llm=None)
-    second, _ = run_training_agent(dataset, storage, registry, llm=None)
 
-    m1, m2 = registry.metadata(int(first.version)), registry.metadata(int(second.version))
-    assert m1["metrics"] == m2["metrics"]
+@pytest.mark.parametrize("backbone", BACKBONES)
+def test_every_backbone_builds_without_downloading(backbone):
+    model = build_model(ModelConfig(backbone=backbone, weights=None, image_size=64), num_classes=3)
+    assert model.input_shape == (None, 64, 64, 3)
+    assert model.output_shape == (None, 3)
 
 
 def test_registered_model_has_required_metadata(storage, dataset):
-    registry = ModelRegistry(storage, "adult-income")
+    registry = ModelRegistry(storage, "crop-disease")
 
-    model_ref, report = run_training_agent(dataset, storage, registry, llm=None, author="saad")
+    model_ref, report = run_training_agent(dataset, storage, registry, author="saad", config=QUICK)
 
     meta = registry.metadata(int(model_ref.version))
+    prefix = dataset.key.rsplit("/", 1)[0]
+    assert meta["classes"] == storage.get_json(DATASETS, f"{prefix}/classes.json")
+    assert meta["image_size"] == 64
     assert meta["dataset"]["version"] == dataset.version
     assert meta["author"] == "saad"
-    assert "git_commit" in meta and "mlflow_run_id" in meta
-    assert 0.5 < meta["metrics"]["accuracy"] <= 1
-    assert model_ref.model_uri == f"registry://adult-income/v{model_ref.version}"
+    assert {"git_commit", "mlflow_run_id", "tensorflow_version", "history"} <= set(meta)
+    assert 0.5 < meta["metrics"]["accuracy"] <= 1  # three colours: easy to tell apart
+    assert 0 < meta["metrics"]["f1"] <= 1
+    assert model_ref.model_uri == f"registry://crop-disease/v{model_ref.version}"
     assert report["config_decided_by"] == "rules"
-    rows = storage.get_frame("datasets", dataset.key).head(5)
-    assert len(registry.load_model(int(model_ref.version)).predict(rows[FEATURES])) == 5
+
+
+def test_loaded_model_predicts_one_probability_row_per_image(storage, dataset, tmp_path):
+    registry = ModelRegistry(storage, "crop-disease")
+    model_ref, _ = run_training_agent(dataset, storage, registry, config=QUICK)
+
+    archive = tmp_path / "test.tar"
+    storage.download_file(DATASETS, dataset.key, archive)
+    images = np.stack([load_for_model(data, 64) for _, _, data in list(read_archive(archive))[:5]])
+    proba = registry.load_model(int(model_ref.version)).predict(images, verbose=0)
+
+    assert proba.shape == (5, 3)
+    np.testing.assert_allclose(proba.sum(axis=1), 1, atol=1e-5)
+
+
+def test_training_is_reproducible(storage, dataset):
+    registry = ModelRegistry(storage, "crop-disease")
+
+    first, _ = run_training_agent(dataset, storage, registry, config=QUICK)
+    second, _ = run_training_agent(dataset, storage, registry, config=QUICK)
+
+    m1, m2 = registry.metadata(int(first.version))["metrics"], registry.metadata(int(second.version))["metrics"]
+    assert abs(m1["accuracy"] - m2["accuracy"]) <= 0.02  # TensorFlow on CPU is not bit-exact
 
 
 def test_valid_llm_config_is_used(storage, dataset):
-    registry = ModelRegistry(storage, "adult-income")
-    llm = FakeLLM({"model": "logistic_regression", "params": {"alpha": 2.0}, "reason": "fast baseline"})
+    registry = ModelRegistry(storage, "crop-disease")
+    llm = FakeLLM({"backbone": "simple_cnn", "epochs": 1, "batch_size": 8, "image_size": 64, "reason": "quick"})
 
-    _, report = run_training_agent(dataset, storage, registry, llm=llm)
+    _, report = run_training_agent(dataset, storage, registry, llm=llm, config=QUICK)
 
-    assert report["config"] == {"model": "logistic_regression", "params": {"alpha": 2.0}}
     assert report["config_decided_by"] == "llm"
+    assert report["config"]["epochs"] == 1
 
 
 def test_invalid_llm_config_falls_back(storage, dataset):
-    registry = ModelRegistry(storage, "adult-income")
-    llm = FakeLLM({"model": "random_forest", "params": {"max_depth": -3}})
+    registry = ModelRegistry(storage, "crop-disease")
 
-    _, report = run_training_agent(dataset, storage, registry, llm=llm)
+    _, report = run_training_agent(dataset, storage, registry, llm=FakeLLM({"backbone": "resnet152"}), config=QUICK)
 
-    assert report["config"] == DEFAULT_CONFIG.model_dump()
     assert report["config_decided_by"] == "rules"
+    assert report["config"] == QUICK.model_dump()
+

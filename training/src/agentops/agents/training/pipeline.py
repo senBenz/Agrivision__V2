@@ -1,70 +1,101 @@
-"""The model: preprocessing + estimator in one scikit-learn Pipeline (seed fixed)."""
+"""The model: augmentation + backbone + classifier head in one Keras model (seed fixed).
+
+Input: float32 RGB images in [0, 255], image_size x image_size. Backbones that expect another
+scale do it inside the model (Keras applications' built-in preprocessing, Rescaling for
+simple_cnn), so training, QA and serving feed exactly the same arrays.
+"""
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, model_validator
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import Pipeline, make_pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from agentops.agents.data.images import IMAGE_SIZE
 
 SEED = 42
+BACKBONES = ("simple_cnn", "mobilenet_v3_small", "mobilenet_v3_large", "efficientnet_b0")
 
-# Not used as features: sex and race (sensitive, measured by QA instead)
-# sampling weight, not a property of the person) and education (same information as education-num).
-NUMERIC_FEATURES = ["age", "education-num", "capital-gain", "capital-loss", "hours-per-week"]
-CATEGORICAL_FEATURES = ["workclass", "marital-status", "occupation", "relationship", "native-country"]
-FEATURES = NUMERIC_FEATURES + CATEGORICAL_FEATURES
-
-# allowed hyper-parameters and their ranges: anything else is rejected
-PARAM_SPACE: dict[str, dict[str, tuple[float, float]]] = {
-    "logistic_regression": {"alpha": (0.01, 1000.0)},  # alpha = 1/C (sklearn >= 1.10)
-    "random_forest": {"n_estimators": (50, 400), "max_depth": (2, 30), "min_samples_leaf": (1, 50)},
-    "gradient_boosting": {"learning_rate": (0.01, 0.5), "max_iter": (50, 500), "max_depth": (2, 12)},
+# what the LLM may choose (also enforced by ModelConfig's field limits)
+PARAM_SPACE = {
+    "backbone": list(BACKBONES),
+    "learning_rate": [1e-5, 1e-2],
+    "epochs": [1, 30],
+    "batch_size": [8, 64],
+    "dropout": [0.0, 0.5],
+    "fine_tune_layers": [0, 100],
 }
-INTEGER_PARAMS = {"n_estimators", "max_depth", "min_samples_leaf", "max_iter"}
 
 
 class ModelConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    model: Literal["logistic_regression", "random_forest", "gradient_boosting"]
-    params: dict[str, float] = {}
+    backbone: Literal["simple_cnn", "mobilenet_v3_small", "mobilenet_v3_large", "efficientnet_b0"]
+    learning_rate: float = Field(1e-3, ge=1e-5, le=1e-2)
+    epochs: int = Field(10, ge=1, le=30)
+    batch_size: int = Field(32, ge=8, le=64)
+    dropout: float = Field(0.2, ge=0.0, le=0.5)
+    fine_tune_layers: int = Field(0, ge=0, le=100)  # last backbone layers trained too (0 = frozen)
+    weights: Literal["imagenet"] | None = "imagenet"
+    image_size: int = Field(IMAGE_SIZE, ge=32, le=384)
 
     @model_validator(mode="after")
-    def _params_in_space(self) -> "ModelConfig":
-        space = PARAM_SPACE[self.model]
-        for name, value in self.params.items():
-            if name not in space:
-                raise ValueError(f"{self.model} does not accept parameter '{name}'")
-            low, high = space[name]
-            if not low <= value <= high:
-                raise ValueError(f"{name}={value} outside [{low}, {high}]")
-            if name in INTEGER_PARAMS:
-                self.params[name] = int(value)
+    def _simple_cnn_starts_from_scratch(self) -> "ModelConfig":
+        if self.backbone == "simple_cnn":
+            self.weights = None
         return self
 
 
-DEFAULT_CONFIG = ModelConfig(model="gradient_boosting", params={"learning_rate": 0.1, "max_iter": 200})
+DEFAULT_CONFIG = ModelConfig(backbone="mobilenet_v3_small")
 
 
-def _estimator(config: ModelConfig):
-    params = dict(config.params)
-    if config.model == "logistic_regression":
-        return LogisticRegression(max_iter=2000, **params)
-    if config.model == "random_forest":
-        return RandomForestClassifier(random_state=SEED, n_jobs=-1, **params)
-    return HistGradientBoostingClassifier(random_state=SEED, **params)
+def _backbone(config: ModelConfig):
+    import keras
+
+    shape = (config.image_size, config.image_size, 3)
+    if config.backbone == "simple_cnn":
+        layers = [keras.Input(shape), keras.layers.Rescaling(1 / 255)]
+        for filters in (16, 32, 64):
+            layers += [keras.layers.Conv2D(filters, 3, padding="same", activation="relu"),
+                       keras.layers.MaxPooling2D()]
+        layers.append(keras.layers.GlobalAveragePooling2D())
+        return keras.Sequential(layers, name="backbone")
+    common = {"input_shape": shape, "include_top": False, "weights": config.weights, "pooling": "avg"}
+    if config.backbone == "mobilenet_v3_small":
+        model = keras.applications.MobileNetV3Small(**common)
+    elif config.backbone == "mobilenet_v3_large":
+        model = keras.applications.MobileNetV3Large(**common)
+    else:
+        model = keras.applications.EfficientNetB0(**common)
+    model.name = "backbone"
+    return model
 
 
-def build_pipeline(config: ModelConfig) -> Pipeline:
-    preprocess = ColumnTransformer([
-        ("numeric", make_pipeline(SimpleImputer(strategy="median"), StandardScaler()), NUMERIC_FEATURES),
-        ("categorical", make_pipeline(
-            SimpleImputer(strategy="constant", fill_value="Unknown"),
-            OneHotEncoder(handle_unknown="ignore", sparse_output=False),
-        ), CATEGORICAL_FEATURES),
-    ])
-    return Pipeline([("preprocess", preprocess), ("model", _estimator(config))])
+def _set_trainable(backbone, config: ModelConfig) -> None:
+    """From scratch: everything trains. Pretrained: frozen, except the last `fine_tune_layers`
+    layers; BatchNormalization stays frozen (its statistics come from ImageNet)."""
+    import keras
+
+    if config.weights is None:
+        backbone.trainable = True
+        return
+    backbone.trainable = config.fine_tune_layers > 0
+    if not backbone.trainable:
+        return
+    for index, layer in enumerate(backbone.layers):
+        last = index >= len(backbone.layers) - config.fine_tune_layers
+        layer.trainable = last and not isinstance(layer, keras.layers.BatchNormalization)
+
+
+def build_model(config: ModelConfig, num_classes: int):
+    import keras
+
+    keras.utils.set_random_seed(SEED)
+    inputs = keras.Input((config.image_size, config.image_size, 3), name="image")
+    x = keras.layers.RandomFlip("horizontal_and_vertical", seed=SEED)(inputs)
+    x = keras.layers.RandomRotation(0.1, seed=SEED)(x)
+    x = keras.layers.RandomBrightness(0.1, value_range=(0, 255), seed=SEED)(x)
+    backbone = _backbone(config)
+    _set_trainable(backbone, config)
+    x = backbone(x)
+    x = keras.layers.Dropout(config.dropout, seed=SEED)(x)
+    outputs = keras.layers.Dense(num_classes, activation="softmax", name="disease")(x)
+    return keras.Model(inputs, outputs, name="crop_disease")
