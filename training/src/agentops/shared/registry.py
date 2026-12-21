@@ -1,17 +1,15 @@
 """Model registry stored in MinIO (bucket `registry`).
 
-    registry/<model>/v<N>/model.joblib     the fitted scikit-learn pipeline
+    registry/<model>/v<N>/model.keras      the trained Keras model
     registry/<model>/v<N>/metadata.json    dataset, code version, metrics, author, ...
     registry/<model>/production.json       which version is live (written by the release agent only)
 """
 
-import io
 import re
 from datetime import UTC, datetime
 from typing import Any
 
-import joblib
-
+from agentops.shared.model_io import MODEL_FILENAME, model_from_bytes, model_to_bytes
 from agentops.shared.storage import REGISTRY, ObjectNotFound
 
 
@@ -33,9 +31,7 @@ class ModelRegistry:
 
     def register(self, model: Any, metadata: dict) -> int:
         version = (self.list_versions() or [0])[-1] + 1
-        buffer = io.BytesIO()
-        joblib.dump(model, buffer)
-        self.storage.put_bytes(REGISTRY, self._key(f"v{version}", "model.joblib"), buffer.getvalue())
+        self.storage.put_bytes(REGISTRY, self._key(f"v{version}", MODEL_FILENAME), model_to_bytes(model))
         record = {
             **metadata,
             "model_name": self.model_name,
@@ -50,10 +46,10 @@ class ModelRegistry:
         return self.storage.get_json(REGISTRY, self._key(f"v{version}", "metadata.json"))
 
     def model_bytes(self, version: int) -> bytes:
-        return self.storage.get_bytes(REGISTRY, self._key(f"v{version}", "model.joblib"))
+        return self.storage.get_bytes(REGISTRY, self._key(f"v{version}", MODEL_FILENAME))
 
     def load_model(self, version: int) -> Any:
-        return joblib.load(io.BytesIO(self.model_bytes(version)))
+        return model_from_bytes(self.model_bytes(version))
 
     def production(self) -> dict | None:
         try:

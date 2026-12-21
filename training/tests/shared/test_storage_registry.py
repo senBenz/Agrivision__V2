@@ -1,6 +1,6 @@
+import numpy as np
 import pandas as pd
 import pytest
-from sklearn.dummy import DummyClassifier
 
 from agentops.shared.registry import ModelRegistry
 from agentops.shared.storage import LocalStorage, ObjectNotFound
@@ -34,20 +34,30 @@ def test_keys_cannot_escape_the_storage_root(storage):
         storage.put_bytes("raw", "../outside.txt", b"x")
 
 
+def _tiny_model():
+    import keras
+
+    keras.utils.set_random_seed(0)
+    inputs = keras.Input((4,))
+    return keras.Model(inputs, keras.layers.Dense(2, activation="softmax")(inputs))
+
+
 def test_registry_versions_and_production_pointer(storage):
-    registry = ModelRegistry(storage, "adult-income")
-    model = DummyClassifier(strategy="most_frequent").fit([[0], [1]], [0, 0])
+    registry = ModelRegistry(storage, "crop-disease")
+    model = _tiny_model()
+    x = np.arange(8, dtype="float32").reshape(2, 4)
 
     v1 = registry.register(model, {"metrics": {"accuracy": 0.8}})
     v2 = registry.register(model, {"metrics": {"accuracy": 0.9}})
 
     assert (v1, v2) == (1, 2)
+    assert storage.exists("registry", "crop-disease/v1/model.keras")
     assert registry.metadata(2)["metrics"] == {"accuracy": 0.9}
     assert registry.metadata(2)["version"] == 2
-    assert registry.load_model(1).predict([[5]]).tolist() == [0]
+    np.testing.assert_allclose(registry.load_model(1).predict(x, verbose=0), model.predict(x, verbose=0), rtol=1e-6)
     assert registry.production() is None
 
-    registry.set_production(2, {"image": "adult-income:v2"})
+    registry.set_production(2, {"image": "crop-disease:v2"})
 
     assert registry.production()["version"] == 2
     assert registry.list_versions() == [1, 2]
