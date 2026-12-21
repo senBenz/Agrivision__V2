@@ -70,3 +70,13 @@ def test_invalid_rules_file_is_refused(tmp_path):
 
 def test_project_rules_file_loads():
     assert load_rules("config/gate_rules.yaml").rules
+
+
+def test_project_rules_weak_class_is_review_not_block():
+    rules = load_rules("config/gate_rules.yaml")
+    good = {"accuracy": 0.96, "f1": 0.95, "min_class_recall": 0.9, "expected_calibration_error": 0.03,
+            "pytest_failed": 0, "drifted_columns_share": 0.0}
+    assert evaluate(good, rules).decision is Decision.LOW_RISK
+    assert evaluate({**good, "min_class_recall": 0.6}, rules).decision is Decision.HIGH_RISK
+    assert evaluate({**good, "min_class_recall": 0.4}, rules).decision is Decision.REJECTED
+    assert evaluate({**good, "accuracy": 0.85}, rules).decision is Decision.REJECTED

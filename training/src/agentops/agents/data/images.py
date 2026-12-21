@@ -157,6 +157,15 @@ def read_archive(path: Path) -> Iterator[tuple[str, str, bytes]]:
             yield parts[0], parts[1], tar.extractfile(member).read()
 
 
+def read_archive_names(path: Path) -> Iterator[tuple[str, str]]:
+    """Like read_archive, without reading the data: (class folder, file name), same order and filter."""
+    with tarfile.open(path, "r") as tar:
+        for member in tar:
+            parts = _member_path(member.name) if member.isfile() else None
+            if parts is not None:
+                yield parts
+
+
 def extract_archive(path: Path, dest: Path) -> list[str]:
     """Write the archive's images under dest/<class folder>/; return the sorted class folders."""
     dest = Path(dest)

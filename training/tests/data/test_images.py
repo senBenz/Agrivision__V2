@@ -102,6 +102,8 @@ def test_archive_member_escaping_its_folder_is_ignored(tmp_path):
             tar.addfile(info, io.BytesIO(data))
 
     assert [(f, n) for f, n, _ in read_archive(path)] == [("00_ok", "good.jpg")]
+    from agentops.agents.data.images import read_archive_names
+    assert list(read_archive_names(path)) == [("00_ok", "good.jpg")]
     assert extract_archive(path, tmp_path / "out") == ["00_ok"]
     assert not (tmp_path / "evil.jpg").exists()
     assert sorted(p.name for p in (tmp_path / "out").rglob("*") if p.is_file()) == ["good.jpg"]

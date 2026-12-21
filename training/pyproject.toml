@@ -11,7 +11,6 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "boto3>=1.45.0",
     "evidently>=0.7.23",
-    "fairlearn>=0.15.0",
     "fastapi>=0.168.1",
     "httpx>=0.29.0",
     "jinja2>=3.1.6",
