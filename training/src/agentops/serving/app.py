@@ -1,30 +1,45 @@
-"""HTTP API serving one model version. Standalone on purpose: the Docker image only
-contains this file, model.joblib and metadata.json (no agentops package, no agent tools).
+"""HTTP API serving one crop disease model version. Standalone on purpose: the Docker image only
+contains this file, model.keras and metadata.json (no agentops package, no agent tools).
 
     GET  /health    liveness/readiness probe
-    GET  /version   model version, dataset version, git commit, metrics
-    POST /predict   {"records": [{feature: value, ...}, ...]} -> labels and probabilities
+    GET  /version   model version, classes, dataset version, git commit, metrics
+    POST /predict   {"images": ["<base64 image>", ...]} (1 to 100) -> one diagnosis per image
 """
 
+import base64
+import binascii
+import io
 import json
 import os
 from pathlib import Path
 
-import joblib
-import pandas as pd
+import keras
+import numpy as np
+import tensorflow as tf
 from fastapi import FastAPI, HTTPException
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
 
 MODEL_DIR = Path(os.environ.get("MODEL_DIR", "/app"))
-model = joblib.load(MODEL_DIR / "model.joblib")
+MAX_IMAGES = 100
+model = keras.models.load_model(MODEL_DIR / "model.keras")
 metadata = json.loads((MODEL_DIR / "metadata.json").read_text())
-FEATURES: list[str] = metadata["features"]
+CLASSES: list[str] = metadata["classes"]
+IMAGE_SIZE: int = metadata["image_size"]
 
-app = FastAPI(title="adult-income model", version=str(metadata["version"]))
+app = FastAPI(title="crop-disease model", version=str(metadata["version"]))
+
+
+def load_for_model(data: bytes, size: int) -> np.ndarray:
+    """Same as agentops.agents.data.images.load_for_model (a test keeps them identical)."""
+    with Image.open(io.BytesIO(data)) as image:
+        pixels = np.asarray(image.convert("RGB"), dtype=np.float32)
+    resized = tf.image.resize(pixels, (size, size), method="bilinear").numpy()
+    return np.clip(resized, 0, 255).astype(np.float32)
 
 
 class PredictRequest(BaseModel):
-    records: list[dict]
+    images: list[str]
 
 
 @app.get("/health")
@@ -34,21 +49,34 @@ def health() -> dict:
 
 @app.get("/version")
 def version() -> dict:
-    keys = ("model_name", "version", "metrics", "git_commit", "author", "registered_at")
-    return {key: metadata.get(key) for key in keys} | {"dataset": metadata["dataset"].get("version")}
+    keys = ("model_name", "version", "metrics", "git_commit", "registered_at")
+    return ({key: metadata.get(key) for key in keys}
+            | {"classes": len(CLASSES), "image_size": IMAGE_SIZE, "dataset": metadata["dataset"].get("version")})
+
+
+def _decode(index: int, text: str) -> np.ndarray:
+    try:
+        data = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=422, detail=f"image {index}: not valid base64") from None
+    try:
+        return load_for_model(data, IMAGE_SIZE)
+    except (UnidentifiedImageError, OSError):
+        raise HTTPException(status_code=422, detail=f"image {index}: not a readable image") from None
 
 
 @app.post("/predict")
 def predict(request: PredictRequest) -> dict:
-    if not request.records:
-        raise HTTPException(status_code=422, detail="records is empty")
-    frame = pd.DataFrame(request.records)
-    missing = [feature for feature in FEATURES if feature not in frame.columns]
-    if missing:
-        raise HTTPException(status_code=422, detail=f"missing features: {missing}")
-    probabilities = model.predict_proba(frame[FEATURES])[:, 1]
-    return {
-        "version": metadata["version"],
-        "predictions": [int(p >= 0.5) for p in probabilities],
-        "probabilities": [round(float(p), 4) for p in probabilities],
-    }
+    if not 1 <= len(request.images) <= MAX_IMAGES:
+        raise HTTPException(status_code=422, detail=f"send between 1 and {MAX_IMAGES} images")
+    batch = np.stack([_decode(i, text) for i, text in enumerate(request.images)])
+    probabilities = model.predict(batch, verbose=0)
+    predictions = []
+    for row in probabilities:
+        top = np.argsort(row)[::-1][:3]
+        predictions.append({
+            "label": CLASSES[top[0]],
+            "confidence": round(float(row[top[0]]), 4),
+            "top3": [{"label": CLASSES[i], "confidence": round(float(row[i]), 4)} for i in top],
+        })
+    return {"model_version": metadata["version"], "predictions": predictions}

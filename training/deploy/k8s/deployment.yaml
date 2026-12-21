@@ -1,22 +1,23 @@
 # Rendered twice by the release agent: TRACK=stable (3 replicas) and TRACK=canary (1 replica).
+# Each pod runs TensorFlow: about 0.5-1.5 GB of memory.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: adult-income-${TRACK}
+  name: crop-disease-${TRACK}
   namespace: ${NAMESPACE}
   labels:
-    app: adult-income
+    app: crop-disease
     track: ${TRACK}
 spec:
   replicas: ${REPLICAS}
   selector:
     matchLabels:
-      app: adult-income
+      app: crop-disease
       track: ${TRACK}
   template:
     metadata:
       labels:
-        app: adult-income
+        app: crop-disease
         track: ${TRACK}
     spec:
       containers:
@@ -27,12 +28,12 @@ spec:
             - containerPort: 8000
           readinessProbe:
             httpGet: {path: /health, port: 8000}
-            initialDelaySeconds: 3
-            periodSeconds: 3
+            initialDelaySeconds: 15   # TensorFlow and the model take a while to load
+            periodSeconds: 5
           livenessProbe:
             httpGet: {path: /health, port: 8000}
-            initialDelaySeconds: 10
+            initialDelaySeconds: 30
             periodSeconds: 10
           resources:
-            requests: {cpu: 100m, memory: 200Mi}
-            limits: {cpu: 500m, memory: 400Mi}
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1536Mi}

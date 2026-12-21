@@ -5,6 +5,7 @@ Tools: read `registry`, update the production pointer, write `reports`, and the 
 """
 
 import json
+import re
 import shutil
 import tempfile
 import time
@@ -14,6 +15,7 @@ from pathlib import Path
 from loguru import logger as log
 
 from agentops.shared.contracts import ModelRef
+from agentops.shared.model_io import MODEL_FILENAME
 from agentops.shared.storage import REPORTS
 
 SERVING_DIR = Path(__file__).resolve().parents[2] / "serving"
@@ -35,10 +37,16 @@ def _check_approval(approval: dict | None) -> None:
 
 def _build_context(registry, version: int) -> Path:
     folder = Path(tempfile.mkdtemp(prefix="agentops-build-"))
-    (folder / "model.joblib").write_bytes(registry.model_bytes(version))
-    (folder / "metadata.json").write_text(json.dumps(registry.metadata(version), indent=2, default=str))
+    metadata = registry.metadata(version)
+    (folder / MODEL_FILENAME).write_bytes(registry.model_bytes(version))
+    (folder / "metadata.json").write_text(json.dumps(metadata, indent=2, default=str))
     shutil.copy(SERVING_DIR / "app.py", folder / "app.py")
-    shutil.copy(SERVING_DIR / "Dockerfile", folder / "Dockerfile")
+    # the image runs the TensorFlow version the model was trained with
+    dockerfile = (SERVING_DIR / "Dockerfile").read_text()
+    tf_version = metadata.get("tensorflow_version")
+    if tf_version:
+        dockerfile = re.sub(r"^ARG TF_VERSION=.*$", f"ARG TF_VERSION={tf_version}", dockerfile, flags=re.MULTILINE)
+    (folder / "Dockerfile").write_text(dockerfile)
     return folder
 
 
@@ -62,7 +70,7 @@ def _markdown(report: dict) -> str:
 
 
 def run_release_agent(model_ref: ModelRef, approval: dict | None, storage, registry, deployer,
-                      run_id: str, sample: list[dict], llm=None, image_registry: str = "localhost:5000") -> dict:
+                      run_id: str, sample: list[str], llm=None, image_registry: str = "localhost:5000") -> dict:
     _check_approval(approval)
     version = int(model_ref.version)
     image = f"{image_registry}/{registry.model_name}:v{version}"

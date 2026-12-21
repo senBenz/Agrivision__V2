@@ -2,11 +2,11 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: adult-income
+  name: crop-disease
   namespace: ${NAMESPACE}
 spec:
   selector:
-    app: adult-income
+    app: crop-disease
   ports:
     - port: 80
       targetPort: 8000

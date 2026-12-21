@@ -4,7 +4,6 @@ from agentops.agents.release.agent import ApprovalRequired, run_release_agent
 from agentops.shared.contracts import ModelRef, TaskType
 from agentops.shared.registry import ModelRegistry
 from agentops.shared.storage import REPORTS
-from sklearn.dummy import DummyClassifier
 
 
 class FakeDeployer:
@@ -16,6 +15,8 @@ class FakeDeployer:
 
     def build_and_push(self, build_dir, image):
         self.calls.append(f"build {image}")
+        self.build_files = sorted(p.name for p in build_dir.iterdir())
+        self.dockerfile = (build_dir / "Dockerfile").read_text()
 
     def deploy_canary(self, image):
         self.calls.append(f"canary {image}")
@@ -33,16 +34,20 @@ class FakeDeployer:
 
 @pytest.fixture
 def registered(storage):
-    registry = ModelRegistry(storage, "adult-income")
-    model = DummyClassifier(strategy="most_frequent").fit([[0], [1]], [0, 1])
-    version = registry.register(model, {"features": ["age"], "metrics": {"accuracy": 0.9}})
-    ref = ModelRef(model_uri=f"registry://adult-income/v{version}", task_type=TaskType.CLASSIFICATION,
+    import keras
+
+    inputs = keras.Input((4,))
+    model = keras.Model(inputs, keras.layers.Dense(2, activation="softmax")(inputs))
+    registry = ModelRegistry(storage, "crop-disease")
+    version = registry.register(model, {"classes": ["00_a", "01_b"], "image_size": 64,
+                                        "metrics": {"accuracy": 0.9}, "tensorflow_version": "2.22.0"})
+    ref = ModelRef(model_uri=f"registry://crop-disease/v{version}", task_type=TaskType.CLASSIFICATION,
                    version=str(version))
     return registry, ref
 
 
 APPROVAL = {"approved": True, "by": "saad", "comment": "ok"}
-SAMPLE = [{"age": 40}]
+SAMPLE = ["aGVsbG8="]  # base64 images, as the QA agent hands them over
 
 
 def test_release_refuses_without_human_approval(storage, registered):
@@ -78,3 +83,11 @@ def test_unhealthy_canary_is_rolled_back(storage, registered):
     assert not any(call.startswith("promote") for call in deployer.calls)
     assert deployer.calls[-1] == "remove canary"
     assert registry.production() is None  # production pointer untouched
+
+
+def test_build_context_has_the_model_and_pins_tensorflow(storage, registered):
+    registry, ref = registered
+    deployer = FakeDeployer()
+    run_release_agent(ref, APPROVAL, storage, registry, deployer, run_id="r9", sample=SAMPLE)
+    assert deployer.build_files == ["Dockerfile", "app.py", "metadata.json", "model.keras"]
+    assert "ARG TF_VERSION=2.22.0" in deployer.dockerfile
