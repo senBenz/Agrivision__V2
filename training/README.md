@@ -97,6 +97,20 @@ PlantVillage, Hugging Face `GVJahnavi/PlantVillage_dataset` (revision pinned in 
 the pipeline and 16,229 kept for the crop monitoring platform (30% of every class), never trained on.
 The Data agent refuses any platform image it finds in a batch.
 
+## First run (2026-12-21, classic mode, CPU, MobileNetV3 small frozen, 10 epochs)
+
+| Step | Result |
+|---|---|
+| Data agent | 37,865 of 37,865 images kept, 38 classes, 0 platform images, 19 s |
+| Training | 15.6 min (10 epochs, validation accuracy still rising), model 4.6 MB |
+| Test split | accuracy 0.951, macro F1 0.941, top-3 0.995, calibration error 0.022 |
+| Weakest classes (recall) | Tomato Early blight 0.58 (taken for Septoria, Late blight, Target spot), Corn Cercospora 0.78 (taken for Northern Leaf Blight), Tomato Late blight 0.86 |
+| Behaviour tests | 10 of 11 passed; 15° rotation changed 10.2% of predictions (limit 10%) |
+| Gate | **rejected**: `model_tests_pass` (block) and `weak_class_review` (review) |
+
+The rules worked as intended: overall accuracy alone would have hidden that one tomato disease is
+recognised barely more than half the time. Peak memory of the run: 2.2 GB.
+
 ## Authors
 
 Saad Aaqil.
