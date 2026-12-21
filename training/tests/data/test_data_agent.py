@@ -135,3 +135,41 @@ def test_agent_falls_back_to_rules_on_invalid_llm_plan(storage, tmp_path):
 def test_plan_rejects_out_of_range_min_side():
     with pytest.raises(ValueError):
         CleaningPlan(min_side=5000)
+
+
+def test_class_left_with_no_usable_image_fails_by_name(storage, tmp_path):
+    """Every image of a class is unreadable: the class must not vanish silently from the dataset."""
+    broken = [(f"03_class_3/broken_{i}.jpg", b"not an image %d" % i) for i in range(25)]
+    _seed(storage, make_image_batch(tmp_path, extra=broken))
+
+    with pytest.raises(DataQualityError, match="03_class_3"):
+        run_data_agent(RAW_KEY, storage)
+    assert storage.list_keys(DATASETS) == []
+
+
+def test_oversized_image_counts_as_unreadable(storage, tmp_path):
+    from PIL import Image as PILImage
+
+    buffer = io.BytesIO()
+    PILImage.new("RGB", (7000, 7000), (20, 120, 20)).save(buffer, format="PNG")  # 49 MP, small file
+    _seed(storage, make_image_batch(tmp_path, extra=[("00_class_0/huge.png", buffer.getvalue())]))
+
+    ref, report = run_data_agent(RAW_KEY, storage)
+
+    assert report["profile_before"]["unreadable"] == 1
+    assert len(_index(storage, ref)) == 120
+
+
+def test_other_formats_are_stored_as_png(storage, tmp_path):
+    """image_dataset_from_directory skips .webp/.img files silently: every stored image must be jpg or png."""
+    webp = synthetic_image(1, 777, fmt="WEBP")
+    _seed(storage, make_image_batch(tmp_path, extra=[("01_class_1/leaf.webp", webp)]))
+
+    ref, _ = run_data_agent(RAW_KEY, storage)
+
+    names = []
+    for key in (ref.key, ref.reference_key, ref.validation_key):
+        storage.download_file(DATASETS, key, tmp_path / "split.tar")
+        names += [name for _, name, _ in read_archive(tmp_path / "split.tar")]
+    assert len(names) == 121
+    assert all(name.endswith((".jpg", ".png")) for name in names)

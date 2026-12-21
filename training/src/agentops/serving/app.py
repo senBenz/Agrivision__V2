@@ -22,6 +22,11 @@ from pydantic import BaseModel
 
 MODEL_DIR = Path(os.environ.get("MODEL_DIR", "/app"))
 MAX_IMAGES = 100
+MAX_PIXELS = 40_000_000  # same cap as agentops.agents.data.images: a bigger photo could exhaust memory
+
+
+class ImageTooLarge(ValueError):
+    pass
 model = keras.models.load_model(MODEL_DIR / "model.keras")
 metadata = json.loads((MODEL_DIR / "metadata.json").read_text())
 CLASSES: list[str] = metadata["classes"]
@@ -33,7 +38,9 @@ app = FastAPI(title="crop-disease model", version=str(metadata["version"]))
 def load_for_model(data: bytes, size: int) -> np.ndarray:
     """Same as agentops.agents.data.images.load_for_model (a test keeps them identical)."""
     with Image.open(io.BytesIO(data)) as image:
-        pixels = np.asarray(image.convert("RGB"), dtype=np.float32)
+        if image.width * image.height > MAX_PIXELS:
+            raise ImageTooLarge(f"{image.width}x{image.height} is over {MAX_PIXELS // 1_000_000} MP")
+        pixels = np.asarray(image.convert("RGB"))  # uint8: no full-size float copy of a big photo
     resized = tf.image.resize(pixels, (size, size), method="bilinear").numpy()
     return np.clip(resized, 0, 255).astype(np.float32)
 
@@ -61,6 +68,8 @@ def _decode(index: int, text: str) -> np.ndarray:
         raise HTTPException(status_code=422, detail=f"image {index}: not valid base64") from None
     try:
         return load_for_model(data, IMAGE_SIZE)
+    except (ImageTooLarge, Image.DecompressionBombError) as error:
+        raise HTTPException(status_code=422, detail=f"image {index}: too large ({error})") from None
     except (UnidentifiedImageError, OSError):
         raise HTTPException(status_code=422, detail=f"image {index}: not a readable image") from None
 

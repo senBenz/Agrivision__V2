@@ -22,7 +22,7 @@ from loguru import logger as log
 from pydantic import ValidationError
 
 from agentops.agents.data.cleaning import CleaningPlan, apply_plan, rule_based_plan
-from agentops.agents.data.images import ArchiveWriter, read_archive, split_groups
+from agentops.agents.data.images import ArchiveWriter, read_archive, split_groups, to_png
 from agentops.agents.data.profile import check_usable, profile_batch, read_platform_fingerprints
 from agentops.agents.data.schema import DATASET_NAME, PLATFORM_FINGERPRINTS_KEY, SEED, SPLITS, TARGET
 from agentops.shared.contracts import DatasetRef
@@ -66,7 +66,7 @@ def run_data_agent(raw_key: str, storage, llm=None, author: str = "") -> tuple[D
         check_usable(before["classes"])
         plan, decided_by = _plan(before, llm)
         kept, actions = apply_plan(infos, before, plan)
-        per_class = dict(sorted(Counter(r.source for r in kept).items()))
+        per_class = {folder: 0 for folder in before["classes"]} | dict(Counter(r.source for r in kept))
         check_usable(per_class)
 
         classes = sorted(per_class)
@@ -75,11 +75,13 @@ def run_data_agent(raw_key: str, storage, llm=None, author: str = "") -> tuple[D
         prefix = f"{DATASET_NAME}/{version}"
 
         by_index = {r.index: r for r in kept}
+        convert = {info.record.index for info in infos if info.convert}
         with ExitStack() as stack:
             writers = {split: stack.enter_context(ArchiveWriter(tmp / f"{split}.tar")) for split in SPLITS}
             for index, (folder, _, data) in enumerate(read_archive(batch)):
                 record = by_index.get(index)
                 if record is not None:
+                    data = to_png(data) if index in convert else data
                     writers[parts[record.sha256]].add(f"{folder}/{record.sha256[:16]}.{record.ext}", data)
 
         index_csv = io.StringIO()

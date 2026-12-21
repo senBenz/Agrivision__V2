@@ -90,3 +90,11 @@ def test_empty_or_too_many_images_is_422(client, count):
 def test_serving_and_qa_preprocess_identically(app_module):
     for data in (synthetic_image(0, 7), synthetic_image(1, 8, mode="L", fmt="PNG"), synthetic_image(2, 9, size=150)):
         np.testing.assert_array_equal(app_module.load_for_model(data, 64), load_for_model(data, 64))
+
+
+def test_oversized_image_is_422_not_500(client):
+    buffer = io.BytesIO()
+    Image.new("RGB", (7000, 7000), (0, 120, 0)).save(buffer, format="PNG")  # 49 MP over the 40 MP cap
+    response = client.post("/predict", json={"images": [_b64(buffer.getvalue())]})
+    assert response.status_code == 422
+    assert "image 0" in response.json()["detail"] and "too large" in response.json()["detail"]

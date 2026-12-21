@@ -20,7 +20,27 @@ import numpy as np
 from PIL import Image, UnidentifiedImageError
 
 IMAGE_SIZE = 224
-EXTENSIONS = {"JPEG": "jpg", "PNG": "png"}
+# formats stored as they are; anything else readable is stored as PNG (image_dataset_from_directory
+# silently skips files it does not know). MPO: many phone JPEGs open as MPO.
+EXTENSIONS = {"JPEG": "jpg", "MPO": "jpg", "PNG": "png"}
+MAX_PIXELS = 40_000_000  # above this a photo is refused: decoding it could exhaust memory
+
+
+class ImageTooLarge(ValueError):
+    pass
+
+
+def check_size(image: Image.Image) -> None:
+    """Before decoding: the header gives the size, so a 100 MP photo is refused without loading it."""
+    if image.width * image.height > MAX_PIXELS:
+        raise ImageTooLarge(f"{image.width}x{image.height} is over {MAX_PIXELS // 1_000_000} MP")
+
+
+def to_png(data: bytes) -> bytes:
+    with Image.open(io.BytesIO(data)) as image:
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, format="PNG")
+        return buffer.getvalue()
 
 _TRANSFORMS = (None, Image.Transpose.ROTATE_90, Image.Transpose.ROTATE_180, Image.Transpose.ROTATE_270,
                Image.Transpose.FLIP_LEFT_RIGHT, Image.Transpose.FLIP_TOP_BOTTOM,
@@ -184,7 +204,8 @@ def load_for_model(data: bytes, size: int = IMAGE_SIZE) -> np.ndarray:
     import tensorflow as tf  # heavy: only imported by the code that feeds the model
 
     with Image.open(io.BytesIO(data)) as image:
-        pixels = np.asarray(image.convert("RGB"), dtype=np.float32)
+        check_size(image)
+        pixels = np.asarray(image.convert("RGB"))  # uint8: no full-size float copy of a big photo
     resized = tf.image.resize(pixels, (size, size), method="bilinear").numpy()
     return np.clip(resized, 0, 255).astype(np.float32)
 
