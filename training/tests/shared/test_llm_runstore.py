@@ -37,9 +37,9 @@ def test_disabled_llm_never_calls_the_server():
 
 def test_run_store_create_update_list(tmp_path):
     store = RunStore(tmp_path / "runs.db")
-    store.create("r1", mode="agentic", dataset_key="adult/batch1.csv")
+    store.create("r1", mode="agentic", dataset_key="plantvillage/batch_1.tar")
     store.update("r1", status="waiting_approval", state={"events": [1, 2]})
-    store.create("r2", mode="classic", dataset_key="adult/batch2.csv")
+    store.create("r2", mode="classic", dataset_key="plantvillage/batch_2.tar")
 
     run = store.get("r1")
     assert run["status"] == "waiting_approval"

@@ -1,5 +1,6 @@
-# CI/CD: tests on every push; on main (or by hand) the multi-agent pipeline runs up to the
-# quality gate; the release job deploys to a Kubernetes cluster (kind) only after a person
+# CI/CD: tests on every push and pull request. The multi-agent pipeline runs only when started by
+# hand (Actions > Run workflow): it downloads PlantVillage (~850 MB) and trains on CPU, far too slow
+# for every push. The release job deploys to a Kubernetes cluster (kind) only after a person
 # approves it in the "production" environment (Settings > Environments > required reviewers).
 name: MLOps pipeline
 
@@ -10,8 +11,8 @@ on:
   workflow_dispatch:
     inputs:
       dataset:
-        description: Raw dataset to run (key in the raw bucket)
-        default: adult/batch_1.csv
+        description: Raw batch to run (key in the raw bucket)
+        default: plantvillage/batch_1.tar
       mode:
         description: agentic or classic
         default: agentic
@@ -19,6 +20,7 @@ on:
 env:
   AGENTOPS_STORAGE_BACKEND: local
   AGENTOPS_STATE_DIR: var
+  AGENTOPS_DATA_DIR: data/plantvillage
   AGENTOPS_LLM_ENABLED: "false"   # no LLM on CI runners: agents use their rule fallback
 
 jobs:
@@ -32,7 +34,7 @@ jobs:
 
   pipeline:
     needs: tests
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       run_id: ${{ steps.run.outputs.run_id }}
@@ -40,14 +42,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv sync --frozen
-      - name: New dataset dropped in object storage
-        run: uv run python scripts/make_batches.py && uv run agentops seed
+      - run: uv sync --frozen --group data
+      - name: PlantVillage split, batch dropped in object storage
+        run: uv run --group data python scripts/split_plantvillage.py && uv run agentops seed
       - name: Data, Training, QA agents and quality gate
         id: run
         run: |
           set +e
-          uv run agentops run "${{ inputs.dataset || 'adult/batch_1.csv' }}" --mode "${{ inputs.mode || 'agentic' }}" | tee run.txt
+          uv run agentops run "${{ inputs.dataset || 'plantvillage/batch_1.tar' }}" --mode "${{ inputs.mode || 'agentic' }}" | tee run.txt
           code=${PIPESTATUS[0]}
           echo "run_id=$(head -1 run.txt | awk '{print $2}')" >> "$GITHUB_OUTPUT"
           echo "status=$(head -1 run.txt | awk '{print $4}')" >> "$GITHUB_OUTPUT"

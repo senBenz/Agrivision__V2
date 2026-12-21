@@ -45,8 +45,9 @@ class Deps:
     runstore: RunStore
     rules_path: Path
     checkpoint_path: Path
-    model_name: str = "adult-income"
+    model_name: str = "crop-disease"
     author: str = ""
+    training_config: Any = None            # base ModelConfig for the Training agent (None: its default)
     notify: Callable[[str, str, str], None] = field(default=lambda run_id, level, message: None)
     image_registry: str = "localhost:5000"
 
@@ -85,16 +86,18 @@ class Steps:
     def data(self, state: State) -> dict:
         ref, report = run_data_agent(state["raw_key"], self.deps.storage("data"), self._llm(state),
                                      author=self.deps.author)
-        message = (f"{report['rows_after']} of {report['rows_before']} rows kept, dataset {ref.version}, "
-                   f"cleaning plan by {report['plan_decided_by']}")
+        message = (f"{report['images_after']} of {report['images_before']} images kept, {len(report['classes'])} classes, "
+                   f"dataset {ref.version}, cleaning plan by {report['plan_decided_by']}")
         return {"dataset": ref.model_dump(), "data_report": report, "_message": message}
 
     def training(self, state: State) -> dict:
         dataset = DatasetRef.model_validate(state["dataset"])
         model_ref, report = run_training_agent(dataset, self.deps.storage("training"), self._registry("training"),
-                                               self._llm(state), author=self.deps.author)
-        message = (f"{report['config']['model'].replace('_', ' ')} v{report['version']}, accuracy "
-                   f"{report['metrics']['accuracy']:.3f}, chosen by {report['config_decided_by']}")
+                                               self._llm(state), author=self.deps.author,
+                                               config=self.deps.training_config)
+        message = (f"{report['config']['backbone'].replace('_', ' ')} v{report['version']}, accuracy "
+                   f"{report['metrics']['accuracy']:.3f}, macro F1 {report['metrics']['f1']:.3f}, "
+                   f"chosen by {report['config_decided_by']}")
         return {"model": model_ref.model_dump(), "training_report": report, "_message": message}
 
     def qa(self, state: State) -> dict:

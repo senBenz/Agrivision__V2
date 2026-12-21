@@ -70,7 +70,7 @@ def create_app(pipeline, storage, run_in_background: bool = True) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def runs_page(request: Request):
-        datasets = [key for key in storage.list_keys(RAW) if key.endswith(".csv")]
+        datasets = [key for key in storage.list_keys(RAW) if key.endswith(".tar")]
         return templates.TemplateResponse(request, "runs.html", {"runs": runstore.list(), "datasets": datasets})
 
     @app.post("/runs")

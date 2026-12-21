@@ -1,42 +1,51 @@
-# AgentOps: multi-agent MLOps pipeline
+# Crop disease training pipeline
 
-Five specialised agents prepare data, train, validate and deploy a model on Kubernetes,
-with declarative promotion rules and a human approval before production.
+Trains, checks and deploys the crop disease classifier used by the crop monitoring system.
+Adapted from AgentOps (multi-agent MLOps pipeline): five specialised agents prepare the images,
+train a TensorFlow model, validate it and deploy it on Kubernetes, with declarative promotion rules
+and a human approval before production.
 
 ```
-raw dataset in MinIO
-  -> Data agent      quality profile, cleaning plan, SHA-256 versioning
-  -> Training agent  reproducible scikit-learn pipeline, MLflow, registry in MinIO
-  -> QA agent        metrics, non-regression vs production, fairness, drift, behavioural tests
+PlantVillage split (70% pipeline batch / 30% platform, never trained on)
+  -> Data agent      image checks, platform images removed, train/validation/test 70/15/15, SHA-256 version
+  -> Training agent  Keras transfer learning (MobileNetV3 by default), MLflow, registry in MinIO
+  -> QA agent        accuracy, macro F1, worst-class recall, calibration, non-regression vs production,
+                     drift of image statistics, behaviour tests (mirrored, darker, noisy, blurred, tilted)
   -> Quality gate    rules in config/gate_rules.yaml (no LLM): reject, or rate low/high risk
   -> Human approval  web interface or GitHub "production" environment
-  -> Release agent   image, canary on Kubernetes, smoke test, promote or roll back, report
+  -> Release agent   TensorFlow serving image, canary on Kubernetes, smoke test, promote or roll back
 ```
 
 Each agent has its own MinIO user and policy (`deploy/minio/policies/`); only the Release agent
 has Kubernetes access, and it refuses to run without a recorded approval. The agents consult a
 local LLM (Ollama, `qwen2.5:3b`) for their decisions; every answer is validated and replaced by a
-fixed rule when invalid. The same steps also run as a classic script without LLM, for comparison.
+fixed rule when invalid. The same steps also run as a classic script without LLM.
 
 ## Run it
 
 Requirements: Python 3.13 and [uv](https://docs.astral.sh/uv/); Docker and minikube for deployment;
 Ollama for the agentic mode (`ollama pull qwen2.5:3b`), optional.
 
+Keep the dataset and the run state **outside iCloud-synced folders** (`~/Desktop`, `~/Documents`):
+iCloud hides files in them, and Python then stops finding installed packages. Defaults:
+data in `~/datasets/plantvillage` (`AGENTOPS_DATA_DIR`); set `AGENTOPS_STATE_DIR` in `.env`.
+
 ```bash
 uv sync
-uv run pytest                       # unit and integration tests
-uv run python scripts/make_batches.py
+uv run pytest                       # unit and integration tests (synthetic images, no download)
 
-# 1. local mode: storage in ./var, no external service
-uv run agentops seed                # drop the batches in the raw bucket
-uv run agentops run adult/batch_1.csv --mode agentic
+# the dataset: PlantVillage from Hugging Face, split once (fixed seed and revision)
+uv run --group data python scripts/split_plantvillage.py
+
+# 1. local mode: storage in AGENTOPS_STATE_DIR, no external service
+uv run agentops seed                # pipeline batch + platform fingerprints -> raw bucket
+uv run agentops run plantvillage/batch_1.tar --mode classic
 uv run agentops ui                  # http://127.0.0.1:8501: follow the run, approve or reject
 
 # 2. full platform: MinIO with one user per agent, MLflow, minikube
 cp .env.example .env                # then change the secrets
 docker compose up -d                # MinIO :9000 (console :9001), MLflow :5001
-minikube start                      # the release agent loads the image with `minikube image load`
+minikube start --memory 6g          # TensorFlow pods need ~0.5-1.5 GB each
 uv run agentops seed && uv run agentops ui
 ```
 
@@ -45,54 +54,50 @@ From the command line, a paused run is approved with
 
 ## Check a deployment
 
-After a run is approved and the Release agent has finished, the model runs in the `agentops`
-namespace: 3 stable pods behind the `adult-income` service (the canary pod is removed after
-promotion, or after a rollback).
+After approval, the model runs in the `agentops` namespace behind the `crop-disease` service.
 
 ```bash
 kubectl -n agentops get deploy,svc,pods
-kubectl -n agentops port-forward svc/adult-income 8080:80
+kubectl -n agentops port-forward svc/crop-disease 8080:80
 
-curl localhost:8080/health          # {"status":"ok","version":5}
-curl localhost:8080/version         # model, metrics, dataset version, git commit
-curl -X POST localhost:8080/predict -H 'Content-Type: application/json' -d '{"records": [{
-  "age": 38, "workclass": "Private", "education-num": 13, "marital-status": "Married-civ-spouse",
-  "occupation": "Exec-managerial", "relationship": "Husband", "capital-gain": 0,
-  "capital-loss": 0, "hours-per-week": 50, "native-country": "United-States"}]}'
-# {"version":5,"predictions":[0],"probabilities":[0.2725]}
+curl localhost:8080/health          # {"status":"ok","version":1}
+curl localhost:8080/version         # model, metrics, classes, dataset version, git commit
+curl -X POST localhost:8080/predict -H 'Content-Type: application/json' \
+  -d "{\"images\": [\"$(base64 -i leaf.jpg)\"]}"
+# {"model_version":1,"predictions":[{"label":"29_Tomato_Early_blight","confidence":0.97,"top3":[...]}]}
 ```
 
-`sex`, `race`, `fnlwgt` and `education` are not model features (the QA agent uses them for
-fairness and invariance tests), so a request does not need them. The release report of each run
-is in the `reports` bucket under `release/<run id>.json`, and the production pointer in
-`registry/adult-income/production.json`.
+`/predict` takes 1 to 100 base64 images (JPEG or PNG, any size: they are resized to the model's
+input). A bad image is a 422 naming its index.
 
 ## Layout
 
 | Path | Content |
 |---|---|
-| `src/agentops/agents/{data,training,qa,release}` | the agents |
+| `scripts/split_plantvillage.py` | PlantVillage download, de-duplication, 70/30 split |
+| `src/agentops/agents/{data,training,qa,release}` | the agents (`data/images.py`: fingerprints, splits, archives, model input) |
 | `src/agentops/gate` | quality gate engine |
 | `src/agentops/orchestrator/pipeline.py` | LangGraph (agentic) and sequential (classic) orchestration |
-| `src/agentops/shared` | contracts, settings, storage, registry, LLM client, run store |
+| `src/agentops/shared` | contracts, settings, storage, registry (`.keras` models), LLM client, run store |
 | `src/agentops/ui` | web interface |
 | `src/agentops/serving` | model API and Dockerfile used by the release agent |
 | `config/` | `gate_rules.yaml`, `qa_config.yaml` |
 | `deploy/` | Kubernetes manifests, MinIO policies |
-| `experiments/compare.py` | agentic vs classic comparison |
 
 ## CI/CD
 
-`.github/workflows/pipeline.yml`: tests on every push; on `main`, the pipeline runs up to the gate;
-the release job waits for a reviewer of the `production` environment, then deploys on a kind cluster.
+`.github/workflows/pipeline.yml`: tests on every push and pull request. The pipeline (download,
+training, QA, gate) and the release (after a reviewer of the `production` environment approves)
+run only when started by hand.
 
 ## Data
 
-Adult Income (UCI, Kohavi 1996), fetched with `fairlearn.datasets.fetch_adult` into
-`data/raw/adult.csv`. `scripts/make_batches.py` builds the batches used by the pipeline and the
-experiments (normal, corrupted, label-biased, drifted).
+PlantVillage, Hugging Face `GVJahnavi/PlantVillage_dataset` (revision pinned in the split script):
+54,381 colour leaf images, 38 classes. After removing 287 exact copies, 54,094 images: 37,865 for
+the pipeline and 16,229 kept for the crop monitoring platform (30% of every class), never trained on.
+The Data agent refuses any platform image it finds in a batch.
 
 ## Authors
 
 Saad Aaqil.
-hamdane1548 
+hamdane1548

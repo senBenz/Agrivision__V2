@@ -49,9 +49,10 @@
 <section>
   <h2>Data</h2>
   <dl class="facts">
-    <div><dt>Rows</dt><dd class="num">{{ d.rows_before }} received, {{ d.rows_after }} kept</dd></div>
+    <div><dt>Images</dt><dd class="num">{{ d.images_before }} received, {{ d.images_after }} kept, {{ d.classes | length }} classes</dd></div>
     <div><dt>Dataset version</dt><dd><code>{{ d.version }}</code> (SHA-256)</dd></div>
-    <div><dt>Train / test</dt><dd class="num">{{ d.train_rows }} / {{ d.test_rows }}</dd></div>
+    <div><dt>Train / validation / test</dt><dd class="num">{{ d.split_rows.train }} / {{ d.split_rows.validation }} / {{ d.split_rows.test }}</dd></div>
+    <div><dt>Platform images</dt><dd>{{ d.profile_before.platform_leaks }} found and removed ({{ d.platform_check }})</dd></div>
     <div><dt>Cleaning plan</dt><dd>{{ "Proposed by the LLM" if d.plan_decided_by == "llm" else "Fixed rules" }}{% if d.plan.reason %}: {{ d.plan.reason }}{% endif %}</dd></div>
   </dl>
   {% if d.actions %}<ul class="plain">{% for a in d.actions %}<li>{{ a }}</li>{% endfor %}</ul>{% endif %}
@@ -62,8 +63,9 @@
 <section>
   <h2>Training</h2>
   <dl class="facts">
-    <div><dt>Model</dt><dd>{{ t.config.model | replace("_", " ") }} v{{ t.version }}</dd></div>
-    <div><dt>Parameters</dt><dd>{% for k, v in t.config.params.items() %}{{ k }} {{ v }}{% if not loop.last %}, {% endif %}{% else %}defaults{% endfor %}</dd></div>
+    <div><dt>Model</dt><dd>{{ t.config.backbone | replace("_", " ") }} v{{ t.version }}</dd></div>
+    <div><dt>Parameters</dt><dd>learning rate {{ t.config.learning_rate }}, {{ t.epochs_run }} of {{ t.config.epochs }} epochs, batch {{ t.config.batch_size }}, image {{ t.config.image_size }} px, fine-tuned layers {{ t.config.fine_tune_layers }}</dd></div>
+    <div><dt>Test accuracy / macro F1</dt><dd>{{ "%.3f" | format(t.metrics.accuracy) }} / {{ "%.3f" | format(t.metrics.f1) }}</dd></div>
     <div><dt>Chosen by</dt><dd>{{ "LLM" if t.config_decided_by == "llm" else "Fixed rules" }}</dd></div>
     <div><dt>MLflow run</dt><dd><code>{{ t.mlflow_run_id[:12] }}</code></dd></div>
   </dl>
@@ -82,10 +84,10 @@
         <td>{{ c.name | replace("_", " ") | capitalize }}</td>
         <td><span class="status {{ 'status-skipped' if c.skipped else ('status-ok' if c.passed else 'status-failed') }}">{{ "Skipped" if c.skipped else ("Passed" if c.passed else "Failed") }}</span></td>
         <td>
-          {%- if c.name == "regression" -%}{% if c.details.baseline is none and c.details.baseline_version is not defined %}First model, nothing to compare with{% else %}Compared with v{{ c.details.baseline_version }}{% if c.details.regressions %}, worse on {{ c.details.regressions | join(", ") }}{% endif %}{% endif %}
+          {%- if c.name == "regression" -%}{% if c.skipped %}{{ c.details.reason | capitalize }}{% elif c.details.baseline is none and c.details.baseline_version is not defined %}First model, nothing to compare with{% else %}Compared with v{{ c.details.baseline_version }}{% if c.details.regressions %}, worse on {{ c.details.regressions | join(", ") }}{% endif %}{% endif %}
           {%- elif c.name == "model_tests" -%}{% for f in c.details.failures %}{{ f.test.split("::")[-1] }}{% if not loop.last %}, {% endif %}{% else %}All behavioural tests passed{% endfor %}
           {%- elif c.name == "drift" -%}{% set drifted = c.details.columns | dictsort | selectattr("1.drifted") | map("first") | list %}{{ drifted | join(", ") if drifted else "No column drifted" }}{% if has_drift_report %} (<a href="/runs/{{ run.run_id }}/drift">Evidently report</a>){% endif %}
-          {%- elif c.name == "fairness" and not c.skipped -%}{% for col, info in c.details.columns.items() %}{{ col }}: parity gap {{ "%.3f" | format(info.demographic_parity_diff) if info.demographic_parity_diff is defined else "n/a" }}{% if not loop.last %}; {% endif %}{% endfor %}
+          {%- elif c.name == "metrics" -%}Weakest classes: {% for w in c.details.worst_classes %}{{ w["class"] }} (recall {{ "%.2f" | format(w.recall) }}){% if not loop.last %}, {% endif %}{% endfor %}
           {%- endif -%}
         </td>
       </tr>

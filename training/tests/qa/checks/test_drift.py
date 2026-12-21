@@ -10,7 +10,7 @@ def make_frame(n: int, age_mean: float = 40, share_city_a: float = 0.5, seed: in
     return pd.DataFrame(
         {
             "age": rng.normal(age_mean, 10, n),
-            "income": rng.normal(50, 10, n),
+            "brightness": rng.normal(50, 10, n),
             "city": rng.choice(["a", "b"], n, p=[share_city_a, 1 - share_city_a]),
         }
     )
@@ -31,7 +31,7 @@ def test_shifted_numeric_column_is_detected():
 
     columns = check.details["columns"]
     assert columns["age"]["drifted"] is True
-    assert columns["income"]["drifted"] is False
+    assert columns["brightness"]["drifted"] is False
     assert metrics["drifted_columns_count"] == 1
     assert metrics["drifted_columns_share"] == pytest.approx(1 / 3)
 
@@ -48,7 +48,7 @@ def test_large_dataset_uses_distance_method_and_still_detects_drift():
     age = check.details["columns"]["age"]
     assert "p_value" not in age["method"]  # Evidently switches to a distance above ~1000 rows
     assert age["drifted"] is True
-    assert check.details["columns"]["income"]["drifted"] is False
+    assert check.details["columns"]["brightness"]["drifted"] is False
 
 
 def test_check_fails_when_drifted_share_reaches_threshold():
@@ -71,8 +71,8 @@ def test_excluded_columns_are_not_analysed():
 
 
 def test_columns_missing_from_current_raise():
-    with pytest.raises(ValueError, match="income"):
-        check_drift(make_frame(300), make_frame(300).drop(columns=["income"]))
+    with pytest.raises(ValueError, match="brightness"):
+        check_drift(make_frame(300), make_frame(300).drop(columns=["brightness"]))
 
 
 def test_nothing_left_to_compare_is_skipped():

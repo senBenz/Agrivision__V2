@@ -36,7 +36,9 @@ class Settings(BaseSettings):
     llm_model: str = "qwen2.5:3b"
     llm_timeout_seconds: float = 120.0
 
-    model_name: str = "adult-income"
+    model_name: str = "crop-disease"
+    # PlantVillage split (scripts/split_plantvillage.py): keep it outside iCloud-synced folders
+    data_dir: Path = Path.home() / "datasets" / "plantvillage"
     author: str = os.environ.get("GIT_AUTHOR_NAME") or getpass.getuser()
     notify_webhook_url: str | None = None
 

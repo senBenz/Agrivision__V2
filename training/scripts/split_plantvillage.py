@@ -9,7 +9,7 @@ colour leaf images, published as train (43,503) + test (10,878). Both splits are
                  when their labels disagree (we cannot tell which label is right)
 3. split         per class, 30% of the images go to the platform. Near copies form a group
                  and a group always goes to one side, so the same leaf is never on both sides
-4. write         data/plantvillage/
+4. write         ~/datasets/plantvillage/ (AGENTOPS_DATA_DIR; outside iCloud-synced folders)
                    pipeline/<NN_class>/<sha>.jpg    the one batch the Data agent receives
                    platform/<NN_class>/<sha>.jpg    images the crop system sends, never trained on
                    manifest.csv                     every image: source, label, fingerprints, side
@@ -103,7 +103,10 @@ def _tasks(splits):
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--out", type=Path, default=ROOT / "data" / "plantvillage")
+    from agentops.shared.settings import get_settings
+
+    parser.add_argument("--out", type=Path, default=get_settings().data_dir,
+                        help="default: AGENTOPS_DATA_DIR (~/datasets/plantvillage)")
     parser.add_argument("--limit", type=int, help="only the first N rows of each split (quick try)")
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 2))

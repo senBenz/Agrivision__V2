@@ -1,6 +1,6 @@
 """Command line: agentops <command>.
 
-    seed                          upload data/batches/*.csv to the raw bucket (adult/<name>.csv)
+    seed                          upload the PlantVillage pipeline batch and platform fingerprints (raw bucket)
     run <raw key> [--mode M]      run the pipeline until the quality gate / human approval
     decide <run id> --approve|--reject --by NAME [--comment TEXT]
     status <run id>               print a run's status and events
@@ -10,11 +10,37 @@
 import argparse
 import json
 import sys
+import tempfile
 from pathlib import Path
 
+from agentops.agents.data.schema import PLATFORM_FINGERPRINTS_KEY
 from agentops.shared.storage import RAW, storage_for
 
 ROOT = Path(__file__).resolve().parents[2]
+BATCH_KEY = "plantvillage/batch_1.tar"
+
+
+def seed(storage, data_dir: Path) -> list[str]:
+    """Upload <data_dir>/pipeline as one tar batch, and the platform fingerprints. The platform
+    images themselves are never uploaded: the pipeline must not see them."""
+    from agentops.agents.data.images import ArchiveWriter
+
+    pipeline = Path(data_dir) / "pipeline"
+    if not pipeline.is_dir():
+        raise SystemExit(f"{pipeline} not found: run `uv run --group data python scripts/split_plantvillage.py` first")
+    with tempfile.TemporaryDirectory(prefix="agentops-seed-") as tmp:
+        batch = Path(tmp) / "batch.tar"
+        with ArchiveWriter(batch) as archive:
+            for path in sorted(pipeline.glob("*/*")):
+                if path.is_file():
+                    archive.add(f"{path.parent.name}/{path.name}", path.read_bytes())
+        storage.upload_file(RAW, BATCH_KEY, batch)
+    uploaded = [f"{RAW}/{BATCH_KEY}"]
+    fingerprints = Path(data_dir) / "platform_fingerprints.txt"
+    if fingerprints.is_file():
+        storage.upload_file(RAW, PLATFORM_FINGERPRINTS_KEY, fingerprints)
+        uploaded.append(f"{RAW}/{PLATFORM_FINGERPRINTS_KEY}")
+    return uploaded
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -38,10 +64,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "seed":
-        storage = storage_for("ui")
-        for path in sorted((ROOT / "data" / "batches").glob("*.csv")):
-            storage.put_bytes(RAW, f"adult/{path.name}", path.read_bytes())
-            print(f"uploaded {RAW}/adult/{path.name}")
+        from agentops.shared.settings import get_settings
+
+        for key in seed(storage_for("ui"), get_settings().data_dir):
+            print(f"uploaded {key}")
         return 0
 
     if args.command == "ui":
