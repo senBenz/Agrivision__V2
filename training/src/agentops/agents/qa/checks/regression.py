@@ -15,6 +15,9 @@ HIGHER_IS_BETTER = {
     "r2": True,
     "mae": False,
     "rmse": False,
+    "top3_accuracy": True,
+    "min_class_recall": True,
+    "expected_calibration_error": False,
 }
 
 

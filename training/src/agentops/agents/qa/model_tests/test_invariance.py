@@ -1,32 +1,14 @@
-"""Features that must not matter (ids, names...) must not change predictions."""
+"""Invariance: a leaf photographed the other way round is the same leaf."""
 
 import numpy as np
 import pytest
 
-from agentops.agents.qa.model_tests._helpers import predict
-from agentops.shared.contracts import TaskType
+from agentops.agents.qa.model_tests._helpers import flip, predict
 
 
-def test_invariance(model, features, task_type, qa_config):
-    invariant = qa_config.get("invariant_features", [])
-    if not invariant:
-        pytest.skip("no invariant_features configured")
-    missing = [column for column in invariant if column not in features.columns]
-    assert not missing, f"invariant features not in the data: {missing}"
-
-    tolerance = qa_config.get("invariance_tolerance", 0.01)
-    baseline = predict(model, features)
-    rng = np.random.default_rng(0)
-    problems = []
-    for column in invariant:
-        shuffled = features.copy()
-        shuffled[column] = rng.permutation(shuffled[column].to_numpy())
-        changed = predict(model, shuffled)
-        if task_type is TaskType.CLASSIFICATION:
-            share = float(np.mean(changed != baseline))
-            if share > tolerance:
-                problems.append(f"{column}: {share:.1%} of predictions changed (max {tolerance:.1%})")
-        elif not np.allclose(changed, baseline, rtol=1e-3, atol=1e-6):
-            problems.append(f"{column}: max change {np.max(np.abs(changed - baseline)):.4g}")
-
-    assert not problems, "predictions depend on invariant features: " + "; ".join(problems)
+def test_horizontal_flip_keeps_the_prediction(model, features, qa_config):
+    if not qa_config.get("perturbations", {}).get("flip", True):
+        pytest.skip("flip test disabled in qa_config")
+    max_flip_rate = qa_config.get("max_flip_rate", 0.1)
+    changed = float(np.mean(predict(model, flip(features)) != predict(model, features)))
+    assert changed <= max_flip_rate, f"{changed:.1%} of predictions changed when the image is mirrored (max {max_flip_rate:.0%})"

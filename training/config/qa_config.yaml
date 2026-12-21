@@ -2,27 +2,21 @@
 # Model test suite options: see src/agentops/agents/qa/model_tests/README.md
 
 model_tests:
-  # the model must not use these columns: shuffling them must change no prediction
-  invariant_features: [sex, race, fnlwgt]
-  invariance_tolerance: 0.0
-  # domain knowledge: raising these must not lower the predicted chance of earning >50K
-  directional:
-    - {feature: education-num, expect: increase}
-    - {feature: hours-per-week, expect: increase}
-    - {feature: capital-gain, expect: increase}
-  # measurement noise only where it is realistic (not on capital-gain: 0 for 90% of people)
-  noise_features: [age, hours-per-week]
-  noise_level: 0.05
-  max_flip_rate: 0.05
-  max_latency_ms: 200
-  max_ms_per_row: 5
+  sample_size: 256            # seeded sample of the test split the behaviour tests run on
+  min_sample_accuracy: 0.80
+  # field conditions the diagnosis must survive; 0 skips one (the LLM may adjust within limits)
+  perturbations:
+    flip: true                # a mirrored leaf is the same leaf
+    brightness: 0.2           # 20% darker
+    noise_std: 8.0            # sensor noise, pixel units (0-255)
+    blur_radius: 1.0          # slightly out of focus
+    rotate_degrees: 15        # phone held at an angle
+  max_flip_rate: 0.10         # share of predictions allowed to change under one perturbation
+  max_ms_per_image: 50
 
 regression:
   max_relative_drop: 0.02
 
-fairness:
-  max_disparity: 0.10
-  min_group_size: 100  # smaller race groups (~80 people per test set) give noisy gaps
-
 drift:
-  drift_share: 0.5
+  drift_share: 0.5            # the drift check fails when this share of image statistics drifted
+  sample_size: 2000           # images per side used for the statistics

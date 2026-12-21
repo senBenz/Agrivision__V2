@@ -1,26 +1,23 @@
-"""Inference speed: one row (online serving) and a batch (offline scoring)."""
+"""Performance on the QA sample, and prediction speed."""
 
-import statistics
 import time
 
-from agentops.agents.qa.model_tests._helpers import predict
+import numpy as np
+
+from agentops.agents.qa.model_tests._helpers import predict, proba
 
 
-def _elapsed_ms(model, data) -> float:
+def test_sample_accuracy(model, features, labels, qa_config):
+    minimum = qa_config.get("min_sample_accuracy", 0.8)
+    accuracy = float(np.mean(predict(model, features) == np.asarray(labels)))
+    assert accuracy >= minimum, f"accuracy {accuracy:.1%} on the QA sample (min {minimum:.0%})"
+
+
+def test_latency_per_image(model, features, qa_config):
+    limit = qa_config.get("max_ms_per_image", 50)
+    batch = features[:32]
+    proba(model, batch)  # warm-up: the first call builds the graph
     start = time.perf_counter()
-    predict(model, data)
-    return (time.perf_counter() - start) * 1000
-
-
-def test_single_row_latency(model, features, qa_config):
-    limit = qa_config.get("max_latency_ms", 200)
-    row = features.iloc[:1]
-    predict(model, row)  # warm-up: first call may load or compile things
-    median = statistics.median(_elapsed_ms(model, row) for _ in range(5))
-    assert median <= limit, f"one-row prediction took {median:.1f} ms (max {limit} ms)"
-
-
-def test_batch_throughput(model, features, qa_config):
-    limit = qa_config.get("max_ms_per_row", 5)
-    per_row = _elapsed_ms(model, features) / len(features)
-    assert per_row <= limit, f"batch prediction took {per_row:.3f} ms per row (max {limit} ms)"
+    proba(model, batch)
+    per_image = (time.perf_counter() - start) * 1000 / len(batch)
+    assert per_image <= limit, f"{per_image:.1f} ms per image (max {limit} ms)"

@@ -1,31 +1,27 @@
-"""Basic contract of a model: right shape, valid values, same answer twice."""
+"""Edge cases: whatever a farmer uploads, the model answers with valid probabilities."""
 
 import numpy as np
+import pytest
 
-from agentops.agents.qa.model_tests._helpers import predict
-from agentops.shared.contracts import TaskType
-
-
-def test_one_prediction_per_row(model, features):
-    assert len(predict(model, features)) == len(features)
+from agentops.agents.qa.model_tests._helpers import proba
 
 
-def test_single_row_prediction(model, features):
-    assert len(predict(model, features.iloc[:1])) == 1
+def _cases(features):
+    shape = features.shape[1:]
+    rng = np.random.default_rng(0)
+    return {
+        "all_black": np.zeros((1, *shape), np.float32),
+        "all_white": np.full((1, *shape), 255, np.float32),
+        "random_noise": rng.uniform(0, 255, (1, *shape)).astype(np.float32),
+        "two_images": features[:2],
+    }
 
 
-def test_predictions_are_valid(model, features, labels, task_type):
-    predictions = predict(model, features)
-    if task_type is TaskType.CLASSIFICATION:
-        unknown = set(np.unique(predictions)) - set(np.unique(labels))
-        assert not unknown, f"model predicts classes never seen in the labels: {sorted(unknown)}"
-    else:
-        assert np.isfinite(predictions.astype(float)).all(), "model returned NaN or infinite predictions"
-
-
-def test_predictions_are_deterministic(model, features):
-    first, second = predict(model, features), predict(model, features)
-    if first.dtype.kind in "fc":  # floats: allow tiny numerical noise
-        assert np.allclose(first, second), "same input gave different predictions"
-    else:
-        assert np.array_equal(first, second), "same input gave different predictions"
+@pytest.mark.parametrize("case", ["all_black", "all_white", "random_noise", "two_images"])
+def test_edge_case_outputs_are_probabilities(case, model, features):
+    images = _cases(features)[case]
+    out = proba(model, images)
+    assert out.ndim == 2 and out.shape[0] == len(images), f"output shape {out.shape} for {len(images)} images"
+    assert np.isfinite(out).all(), "output contains NaN or infinity"
+    assert np.allclose(out.sum(axis=1), 1, atol=1e-4), "probabilities do not sum to 1"
+    assert (out >= 0).all()

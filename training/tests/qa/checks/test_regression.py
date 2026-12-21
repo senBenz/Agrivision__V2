@@ -34,3 +34,11 @@ def test_small_drop_within_tolerance_passes():
 def test_metric_missing_from_baseline_is_ignored():
     deltas, _ = compare_with_baseline({"accuracy": 0.9, "f1": 0.8}, {"accuracy": 0.9})
     assert set(deltas) == {"accuracy_delta_vs_prod"}
+
+
+def test_regression_lower_ece_counts_as_better():
+    deltas, check = compare_with_baseline({"expected_calibration_error": 0.05, "min_class_recall": 0.9},
+                                          {"expected_calibration_error": 0.10, "min_class_recall": 0.8})
+    assert deltas["expected_calibration_error_delta_vs_prod"] == pytest.approx(0.05)
+    assert deltas["min_class_recall_delta_vs_prod"] == pytest.approx(0.1)
+    assert check.passed
