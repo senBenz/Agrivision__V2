@@ -74,7 +74,7 @@ PlantVillage -> Training -> Testing -> Evaluation -> Human approval -> Deploymen
 | Robustness tests | 10 of 11 | **11 of 11** |
 | Quality gate | ❌ rejected | ✅ passed, then approved |
 
-Run 1 looked good overall, but it missed almost half of the tomato early blight photos, so the quality gate refused it. That is what the pipeline is for.
+Run 1 looked good overall, but the pipeline found two problems. Turning a photo by 15° changed 10.2% of its answers (the limit is 10%), which blocked the release. It also missed 42% of the tomato early blight photos, which the gate flagged for human review. Fine-tuning fixed both.
 
 30% of PlantVillage was set aside for the platform and never used for training. The demo photos come from there.
 
