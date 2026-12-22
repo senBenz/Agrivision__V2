@@ -97,6 +97,8 @@ PlantVillage, Hugging Face `GVJahnavi/PlantVillage_dataset` (revision pinned in 
 the pipeline and 16,229 kept for the crop monitoring platform (30% of every class), never trained on.
 The Data agent refuses any platform image it finds in a batch.
 
+Full account of both training runs (settings, every epoch, per-class results, incidents, next steps): [TRAINING_REPORT.md](TRAINING_REPORT.md).
+
 ## First run (2026-12-21, classic mode, CPU, MobileNetV3 small frozen, 10 epochs)
 
 | Step | Result |
