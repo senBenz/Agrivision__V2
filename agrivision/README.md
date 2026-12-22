@@ -28,183 +28,99 @@ The platform combines a modern web interface, a FastAPI backend, and a computer 
 
 ## ✨ Key Features
 
-- **AI-Powered Disease Detection:** Analyze leaf images using a deep learning classification model.
-- **Confidence Scores:** Display the model's confidence for each prediction.
-- **Visual Explanations:** Use Grad-CAM to visualize image regions that influence the model's prediction.
-- **Detection History:** Keep track of previous image analyses and their results.
-- **Interactive Dashboard:** Monitor detection activity and visualize crop health insights.
-- **Image Management:** Upload and store plant images for analysis and future reference.
-- **Automated Notifications:** Integrate n8n workflows to automate alerts and reporting.
+- **Up to 100 photos per analysis**, chosen, dropped or taken with the phone camera. JPEG, PNG or WebP, 10 MB each.
+- **38 classes**: 26 diseases and 12 healthy classes, on 14 crops.
+- **Honest answers:** below 80% confidence, a photo is "unclear, take another one", never a diagnosis.
+- **High-risk alerts by email**, with the report, the photos, the disease and the confidence.
+- **Privacy:** photos are deleted after the analysis. Only high-risk ones are kept, for 30 days.
 
-## 🏗️ System Architecture
+## 🚀 Start
 
-The platform follows a modular architecture that separates the frontend, backend, AI inference pipeline, data storage, and automation components.
+Needs Docker, and the model image `localhost:5000/crop-disease:v2`, built by the release step of `../training`.
 
-<div align="center">
-  <img width="100%" src="https://github.com/user-attachments/assets/f94876b4-fc37-4fc7-bd18-3577789d7e06" alt="AgriVision AI System Architecture" />
-  <p><i>High-level architecture of the AgriVision AI platform.</i></p>
-</div>
+```bash
+cd agrivision
+cp .env.example .env
+docker compose up -d --build --wait
+```
 
-### Main Components
+| Address | What |
+|---|---|
+| http://localhost:3000 | the app |
+| http://localhost:8025 | test inbox: every email sent by the platform |
+| http://localhost:9001 | MinIO console (user and password in `.env`) |
+| http://localhost:8001/docs | API documentation |
 
-| Component | Technology | Responsibility |
+The report text uses [Ollama](https://ollama.com) on the host: `ollama pull qwen2.5:3b`. Without it, a fixed text is used.
+
+`docker compose down` stops everything. Adding `-v` also deletes all analyses and photos.
+
+## 🎬 Demo
+
+```bash
+python3 scripts/demo_photos.py --out ~/Desktop/demo-photos
+```
+
+| Folder | Photos | Result |
 |---|---|---|
-| Frontend | Next.js, React, TypeScript | User interface and dashboard |
-| Backend API | FastAPI | API endpoints and application logic |
-| Deep Learning | PyTorch, Torchvision | Plant disease classification |
-| Computer Vision | OpenCV | Image preprocessing |
-| Explainable AI | Grad-CAM | Visual interpretation of predictions |
-| Database | PostgreSQL | Store users, detections, and prediction metadata |
-| Object Storage | MinIO | Store uploaded images and generated heatmaps |
-| Experiment Tracking | MLflow | Track training experiments and model versions |
-| Automation | n8n | Automate notifications and reports |
-| Infrastructure | Docker, Docker Compose | Containerization and service orchestration |
+| `healthy` | 20 healthy tomato leaves | low risk, no email |
+| `outbreak` | 15 healthy, 5 with leaf mold | **high risk**: a mild disease on 25% of the plants |
+| `severe` | 19 healthy, 1 with late blight | **high risk**: one photo of a severe disease is enough |
+| `mixed` | 100 leaves of 4 crops | a full-size analysis |
 
-## 🔄 Application Workflow
+Send a folder from the app, watch the progress, read the report, then open the test inbox. The photos come from the part of PlantVillage that the model never saw.
 
-AgriVision AI is organized around two main workflows: **Model Development** and **Real-Time Disease Detection**.
-
-### 1. Model Development Workflow
-
-This workflow covers the preparation, training, evaluation, and versioning of the AI model.
+## 🏗️ Architecture
 
 ```text
-PlantVillage Dataset
-        |
-        ▼
-Data Validation & Exploration
-        |
-        ▼
-Image Preprocessing
-        |
-        ▼
-Data Augmentation & Splitting
-        |
-        ▼
-MobileNetV2 Model Training
-        |
-        ▼
-Model Evaluation
-        |
-        ▼
-MLflow Experiment Tracking
-        |
-        ▼
-Trained Model Artifact
-        |
-        ▼
-Model Ready for Inference
+Browser -> Next.js -> FastAPI -> MinIO        photos
+                         |-----> PostgreSQL   analyses, results, job queue
+                                     |
+                                   Worker -> model service   disease and confidence per photo
+                                          -> decision rules  risk level, outbreaks
+                                          -> Ollama          explains the totals (one call, no photos)
+                                          -> email           report and photos, when the risk is high
+                                          -> cleanup         deletes the photos
 ```
 
-**Main steps:**
+| Part | Code |
+|---|---|
+| Web app (Next.js, TypeScript, Tailwind) | `app-agrivision/` |
+| API and worker (Python, FastAPI, SQLAlchemy) | `backend/` |
+| Model (TensorFlow, MobileNetV3) and its training pipeline | `../training/` |
 
-1. **Dataset Collection:** Use the PlantVillage dataset as the initial source of plant leaf images.
-2. **Data Preparation:** Validate images, organize disease classes, resize images, normalize pixel values, and split the dataset.
-3. **Model Training:** Fine-tune a MobileNetV2 model using PyTorch.
-4. **Model Evaluation:** Evaluate performance using accuracy, precision, recall, F1-score, and a confusion matrix.
-5. **Experiment Tracking:** Record model parameters, metrics, and artifacts using MLflow.
-6. **Model Export:** Save the selected trained model for use in the inference pipeline.
+## ⚖️ Decision rules
 
-### 2. Disease Detection Workflow
+They are in `backend/config/decision_rules.yaml`. Restart the API and the worker after a change.
 
-This workflow describes what happens when a user submits a leaf image through the platform.
+- **A photo counts** when the model is at least 80% sure. On 760 unseen photos, 99% of those answers were right, against 58% below.
+- **High risk**, one of:
+  - a **severe disease** on at least one photo: potato or tomato late blight, citrus greening, tomato yellow leaf curl virus, tomato mosaic virus;
+  - an **outbreak**: the same disease on at least 3 photos and 20% of that crop's photos.
+- **Medium risk:** any other disease. **No clear result:** more than half of the photos are unclear. **Low risk:** the rest.
 
-```text
-User
- |
- ▼
-Upload Leaf Image
- |
- ▼
-Next.js Frontend
- |
- ▼
-FastAPI Backend
- |
- ▼
-Image Validation
- |
- ▼
-Store Original Image (MinIO)
- |
- ▼
-Image Preprocessing
- |
- ▼
-MobileNetV2 Inference
- |
- ▼
-Disease Prediction
- |
- ├──────────────► Confidence Score
- |
- ▼
-Grad-CAM Visualization
- (Optional)
- |
- ▼
-Save Detection Metadata
- (PostgreSQL)
- |
- ▼
-Return Results to Frontend
- |
- ▼
-Display Prediction & Explanation
- |
- ▼
-n8n Automation
- (Notifications / Reports)
+The severe list and the outbreak numbers are starting values, to be reviewed by someone with crop knowledge.
+
+## 🧪 Tests
+
+The stack must be running.
+
+```bash
+cd backend && uv run pytest                  # rules, API, worker, email
+cd backend && uv run pytest ../tests         # the whole platform, with real photos
+cd app-agrivision && pnpm build && pnpm e2e  # the app in a browser, phone and desktop
 ```
 
-**Main steps:**
+## 📏 Measured
 
-1. **Image Upload:** The user uploads a plant leaf image through the web interface.
-2. **API Processing:** FastAPI receives the image and validates its format and size.
-3. **Image Storage:** The original image is stored in MinIO.
-4. **Preprocessing:** The image is resized and normalized according to the model's input requirements.
-5. **AI Inference:** The trained MobileNetV2 model predicts the most likely disease class.
-6. **Visual Explanation:** Grad-CAM can generate a heatmap highlighting regions that influenced the prediction.
-7. **Result Persistence:** Prediction metadata, confidence score, image reference, and model version are stored in PostgreSQL.
-8. **Result Visualization:** The frontend displays the prediction, confidence score, and optional heatmap.
-9. **Automation:** n8n can trigger notifications or generate reports based on detection events.
+On a Mac, 22 December 2026: 100 small PlantVillage photos from upload to report in about 6 seconds, with about 1.2 GB of memory for all containers (Ollama not included). Phone photos are much bigger and will take longer.
 
-## 🧠 AI & Machine Learning
+## ⚠️ Known limits
 
-The initial disease classification pipeline is based on **MobileNetV2**, a lightweight convolutional neural network suitable for image classification.
-
-The model is trained using plant leaf images organized into disease categories. Transfer learning can be used to adapt pretrained weights to the target classification task.
-
-The project also explores explainable AI through **Grad-CAM**, providing visual insights into the image regions that contributed to a prediction.
-
-> Grad-CAM provides an interpretation of the model's attention, not a guaranteed segmentation or precise localization of the disease.
-
-## 📊 Evaluation Metrics
-
-Model performance is assessed using:
-
-- Accuracy
-- Precision
-- Recall
-- F1-score
-- Confusion Matrix
-
-These metrics help evaluate classification performance across the different disease categories.
-
-## 🚀 Future Improvements
-
-- Expand disease classification to additional crops and disease categories.
-- Improve model performance through experimentation with different architectures.
-- Add more advanced explainability techniques.
-- Introduce YOLO-based disease localization as a separate extension.
-- Improve model monitoring and version management.
-- Extend automated reporting and notification capabilities.
-
-## 🎯 Project Objective
-
-The main objective of AgriVision AI is to demonstrate how Deep Learning, Computer Vision, and modern software engineering practices can be combined to build an intelligent agricultural solution.
-
-By connecting AI model development with a production-oriented application architecture, the project aims to provide a complete workflow from image upload to disease prediction and result visualization.
+- **Field photos:** the model learned from PlantVillage, mostly single leaves on a plain background. Expect lower accuracy on photos taken in a field.
+- **Only 38 classes:** for another plant or disease, the model still picks one of them, sometimes with confidence.
+- **No login:** anyone who has a report's link can read it.
+- **iPhone HEIC photos** are refused, with a message.
 
 ---
 
