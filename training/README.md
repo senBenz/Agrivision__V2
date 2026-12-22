@@ -111,6 +111,23 @@ The Data agent refuses any platform image it finds in a batch.
 The rules worked as intended: overall accuracy alone would have hidden that one tomato disease is
 recognised barely more than half the time. Peak memory of the run: 2.2 GB.
 
+## Second run (2026-12-22, classic mode, CPU, MobileNetV3 small, last 30 layers fine-tuned)
+
+Settings: `--training-config '{"fine_tune_layers": 30, "epochs": 20, "learning_rate": 1e-4}'`.
+
+| Step | Run 1 (frozen) | Run 2 (fine-tuned) |
+|---|---|---|
+| Training | 10 epochs, 15.6 min | early stop after 16 epochs (best: 13), 21.9 min |
+| Test accuracy | 0.951 | **0.976** |
+| Macro F1 | 0.941 | **0.968** |
+| Top-3 accuracy | 0.995 | 0.998 |
+| Calibration error | 0.022 | 0.008 |
+| Weakest class (recall) | Tomato Early blight 0.58 | Corn Cercospora 0.85 (Tomato Early blight 0.90) |
+| Behaviour tests | 10 of 11 (rotation 10.2%) | 11 of 11 |
+| Gate | rejected | **low risk**, all 8 rules pass, waiting for human approval |
+
+Peak memory of the run: 2.5 GB.
+
 ## Authors
 
 Saad Aaqil.
