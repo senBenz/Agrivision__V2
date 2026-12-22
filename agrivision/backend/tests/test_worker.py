@@ -237,3 +237,56 @@ def test_severe_photos_come_first_in_the_email(setup, monkeypatch):
     setup.queue(*mold, SICK)
     setup.worker.run_once()
     assert [p[1] for p in setup.mailer.sent[0][1]] == ["Late blight"] + ["Leaf mold"] * 4
+
+
+def test_email_is_tried_again_later(setup):
+    id = setup.queue(SICK)
+    setup.mailer.fail = 4
+    setup.worker.run_once()
+    assert setup.analysis(id).state == "done" and setup.mailer.sent == []
+    assert setup.worker.run_once() is False  # not at once
+    for _ in range(3):
+        setup.clock.now += timedelta(minutes=11)
+        setup.worker.run_once()
+    assert len(setup.mailer.sent) == 1
+    assert setup.analysis(id).notified_at
+
+
+def test_email_is_given_up_after_a_day(setup):
+    id = setup.queue(SICK)
+    setup.mailer.fail = 9999
+    setup.worker.run_once()
+    setup.clock.now += timedelta(hours=25)
+    setup.worker.run_once()
+    setup.clock.now += timedelta(hours=1)
+    assert setup.worker.run_once() is False
+    assert setup.analysis(id).state == "done"
+
+
+def test_cleanup_failure_never_destroys_a_finished_report(setup, monkeypatch):
+    id = setup.queue(SICK)
+
+    def broken(prefix):
+        raise OSError("storage down")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(setup.store, "delete_prefix", broken)
+        for _ in range(5):
+            setup.worker.run_once()
+            setup.clock.now += timedelta(minutes=11)
+        assert (setup.analysis(id).state, setup.analysis(id).error) == ("done", None)
+        assert len(setup.mailer.sent) == 1 and len(setup.store.list("high-risk/")) == 1
+    setup.worker.run_once()
+    assert setup.store.list("tmp/") == []  # cleaned as soon as the storage is back
+
+
+def test_crashes_after_the_report_never_destroy_it(setup):
+    id = setup.queue(SICK)
+    setup.mailer.fail = 9999
+    setup.worker.run_once()
+    for _ in range(5):  # every later attempt dies at once
+        setup.clock.now += timedelta(minutes=11)
+        claim(setup)
+    setup.clock.now += timedelta(minutes=11)
+    setup.worker.run_once()
+    assert setup.analysis(id).state == "done" and len(setup.store.list("high-risk/")) == 1

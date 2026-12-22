@@ -1,4 +1,5 @@
 import smtplib
+import ssl
 import uuid
 
 import httpx
@@ -67,3 +68,19 @@ def test_send_alert_raises_when_the_server_is_down(settings):
     down = settings.model_copy(update={"SMTP_HOST": "localhost", "SMTP_PORT": 1})
     with pytest.raises((OSError, smtplib.SMTPException)):
         send_alert(down, farmer(), HIGH, REPORT, [])
+
+
+def test_password_is_only_sent_over_a_verified_connection(settings, monkeypatch):
+    steps = []
+
+    class Server:
+        def __init__(self, *args, **kwargs): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def starttls(self, context=None): steps.append(("tls", context and context.verify_mode, context and context.check_hostname))
+        def login(self, *args): steps.append(("login",))
+        def send_message(self, message): steps.append(("send",))
+
+    monkeypatch.setattr(smtplib, "SMTP", Server)
+    send_alert(settings.model_copy(update={"SMTP_USER": "u", "SMTP_PASSWORD": "p"}), farmer(), HIGH, REPORT, [])
+    assert steps == [("tls", ssl.CERT_REQUIRED, True), ("login",), ("send",)]

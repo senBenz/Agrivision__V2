@@ -102,7 +102,23 @@ def test_uncertain_result_never_uses_the_llm():
 
 
 def test_llm_report_keeps_the_steps_the_rules_require():
-    llm = FakeLlm({"explanation": "The clear photos show healthy plants.", "next_steps": ["Keep looking."] * 5})
-    report = write_report(summary(p(HEALTHY, .95, 9) + p(LATE_BLIGHT, .6, 1)), llm)
+    llm = FakeLlm({"explanation": "Leaf mold was found.", "next_steps": ["Keep looking."] * 5})
+    report = write_report(summary(p(HEALTHY, .95, 9) + p(LEAF_MOLD, .9, 1) + p(LATE_BLIGHT, .6, 1)), llm)
     assert report.written_by == "llm"
     assert "check again" in report.next_steps[0].lower() and "daylight" in report.next_steps[-1]
+
+
+def test_low_risk_never_uses_the_llm():
+    # the real model wrote "all the leaf photos were clear" with 49 unclear photos out of 99
+    llm = FakeLlm({"explanation": "All the leaf photos were clear. No action is needed.", "next_steps": ["Relax."]})
+    report = write_report(summary(p(HEALTHY, .95, 50) + p(HEALTHY, .5, 49)), llm)
+    assert report.written_by == "template" and llm.prompts == []
+
+
+@pytest.mark.parametrize("found", [p(LATE_BLIGHT, .97, 1), p(LEAF_MOLD, .9, 1), []], ids=["high", "medium", "low"])
+def test_every_report_says_when_photos_were_unclear(found):
+    name = "Leaf mold" if found and found[0][1].label == LEAF_MOLD else "Late blight"
+    llm = FakeLlm({"explanation": f"{name} was found.", "next_steps": ["Ask an expert."]})
+    sentence = "Some photos were too unclear to judge, so they may hide a problem."
+    assert sentence in write_report(summary(p(HEALTHY, .95, 9) + found + p(HEALTHY, .5, 2)), llm).explanation
+    assert sentence not in write_report(summary(p(HEALTHY, .95, 9) + found), llm).explanation

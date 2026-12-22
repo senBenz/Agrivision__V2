@@ -172,6 +172,13 @@ The existing look is kept.
 5. Front end screens.
 6. Full test and demo data.
 
+## Changes made while building
+
+- The LLM writes the text for high and medium risk only. In tests it called unclear photos healthy, so low and uncertain reports use the template, and every report with unclear photos says so.
+- A failed alert email is tried again every 10 minutes for 24 hours, and the report says it was not sent.
+- Once a report is saved, a later failure (email, cleanup) can no longer turn the analysis into `failed`.
+- The app names the 9 crops the model knows both healthy and diseased.
+
 ## Left to the builder
 
 Table details, module names, libraries for database access and migrations, visual details within the existing style, wording of the report template and the LLM prompt.

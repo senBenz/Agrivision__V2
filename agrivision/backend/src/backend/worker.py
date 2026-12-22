@@ -5,7 +5,6 @@ nothing is predicted twice and the email is not sent twice.
 """
 
 import signal
-import smtplib
 import threading
 import time
 import uuid
@@ -18,10 +17,11 @@ from loguru import logger as log
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.db import Analysis, Job, Photo, make_engine
-from backend.repository.analyses import LEASE, AnalysisRepo
+from backend.repository.analyses import EMAIL_PATIENCE, LEASE, AnalysisRepo
 from backend.repository.s3_bucket import EXPIRY_DAYS, HIGH_RISK, TMP, PhotoMissing, PhotoStore
 from backend.services.classifier import ModelClient, Prediction
 from backend.services.decision import Decision, Rules, decide, judge, load_rules
+from backend.services.labels import label_for
 from backend.services.notification import MAX_PHOTOS, send_alert
 from backend.services.processing import batches, kept_copy, upright
 from backend.services.report import LlmClient, Report, write_report
@@ -30,6 +30,7 @@ from backend.Settings import Settings
 
 MAX_ATTEMPTS = 3
 RETRY_PAUSE = timedelta(seconds=10)
+AFTERCARE_PAUSE = timedelta(minutes=10)  # between later tries of the email and the cleanup
 FAILED = "The analysis could not be completed. Please try again."
 
 
@@ -53,16 +54,19 @@ class Worker:
             job_id, analysis_id = job.id, job.analysis_id
             log.info(f"analysis {analysis_id}: attempt {job.attempts}")
             try:
-                if job.attempts > MAX_ATTEMPTS:  # it killed the worker every time
-                    raise GiveUp(FAILED)
-                self._process(session, job, session.get(Analysis, analysis_id))
+                analysis = session.get(Analysis, analysis_id)
+                if analysis.report is None:
+                    if job.attempts > MAX_ATTEMPTS:  # it killed the worker every time
+                        raise GiveUp(FAILED)
+                    self._process(session, job, analysis)
+                self._finish(session, job, analysis)
             except GiveUp as error:
                 self._fail(session, job_id, analysis_id, str(error))
             except Exception as error:
                 log.exception(f"analysis {analysis_id}: attempt failed")
                 session.rollback()
                 job = session.get(Job, job_id)
-                if job.attempts >= MAX_ATTEMPTS:
+                if session.get(Analysis, analysis_id).report is None and job.attempts >= MAX_ATTEMPTS:
                     self._fail(session, job_id, analysis_id, FAILED)
                 else:
                     job.locked_until = self.clock() + RETRY_PAUSE
@@ -90,21 +94,32 @@ class Worker:
             raise GiveUp("The photos are no longer available. Please send them again.")
         decision = decide([(p.id, Prediction(p.label, p.confidence, p.top3)) for p in photos], self.rules)
 
-        if analysis.report is None:
-            self._keep_high_risk(session, analysis, decision)
-            analysis.summary = build_summary(decision, refused=len(analysis.photos) - len(photos))
-            analysis.risk = decision.risk
-            analysis.report = asdict(write_report(analysis.summary, self.llm))
-            session.commit()
-
-        if decision.risk == "high" and analysis.notified_at is None:
-            self._notify(session, analysis, decision)
-        self.store.delete_prefix(f"{TMP}{analysis.id}/")
-        for photo in photos:
-            photo.tmp_key = None
-        analysis.state, analysis.finished_at, job.done = "done", self.clock(), True
+        self._keep_high_risk(session, analysis, decision)
+        analysis.summary = build_summary(decision, refused=len(analysis.photos) - len(photos))
+        analysis.risk = decision.risk
+        analysis.report = asdict(write_report(analysis.summary, self.llm))
         session.commit()
-        log.info(f"analysis {analysis.id}: done, risk {analysis.risk}")
+
+    def _finish(self, session: Session, job: Job, analysis: Analysis) -> None:
+        """Email and cleanup. The report is saved: nothing here can take it away from the farmer.
+        What does not work now is tried again later, while the report is already shown."""
+        first_time = analysis.finished_at is None
+        emailed = analysis.risk != "high" or analysis.notified_at is not None
+        if not emailed:
+            emailed = self._notify(session, analysis, tries=3 if first_time else 1)
+        try:
+            self.store.delete_prefix(f"{TMP}{analysis.id}/")
+            cleaned = True
+        except Exception:
+            log.exception(f"analysis {analysis.id}: photos not deleted yet")
+            cleaned = False
+        if first_time:
+            analysis.state, analysis.finished_at = "done", self.clock()
+            log.info(f"analysis {analysis.id}: done, risk {analysis.risk}")
+        too_late = self.clock() >= analysis.finished_at + EMAIL_PATIENCE  # the bucket has deleted the photos by then
+        job.done = (emailed and cleaned) or too_late
+        job.locked_until = self.clock() + AFTERCARE_PAUSE
+        session.commit()
 
     def _predict(self, session: Session, job: Job, analysis: Analysis) -> None:
         waiting = {p.id: p for p in analysis.photos if not p.refused_reason and p.status is None}
@@ -137,22 +152,23 @@ class Worker:
             photo.kept_key, photo.kept_until = key, self.clock() + timedelta(days=EXPIRY_DAYS[HIGH_RISK])
         session.commit()
 
-    def _notify(self, session: Session, analysis: Analysis, decision: Decision) -> None:
-        """A dead mail server never blocks the report: it is in the app anyway."""
-        alerted = set(decision.high_risk_ids)
-        results = sorted((p for p in decision.photos if p.photo_id in alerted), key=lambda p: (not p.severe, -p.confidence))
-        photos = [(p.crop, p.disease, p.confidence, self.store.get(session.get(Photo, p.photo_id).kept_key))
-                  for p in results[:MAX_PHOTOS]]
-        for attempt in range(1, 4):
-            try:
-                self.mailer(analysis, analysis.summary, Report(**analysis.report), photos)
-            except (OSError, smtplib.SMTPException) as error:
-                log.warning(f"analysis {analysis.id}: email attempt {attempt} failed: {error!r}")
+    def _notify(self, session: Session, analysis: Analysis, tries: int) -> bool:
+        kept = sorted((p for p in analysis.photos if p.kept_key),
+                      key=lambda p: (p.label not in self.rules.severe, -p.confidence))[:MAX_PHOTOS]
+        for attempt in range(tries):
+            if attempt:
                 time.sleep(self.email_pause)
+            try:
+                photos = [(label_for(p.label).crop, label_for(p.label).disease, p.confidence, self.store.get(p.kept_key))
+                          for p in kept]
+                self.mailer(analysis, analysis.summary, Report(**analysis.report), photos)
+            except Exception as error:  # mail server, network, storage: the report is in the app anyway
+                log.warning(f"analysis {analysis.id}: email not sent: {error!r}")
             else:
                 analysis.notified_at = self.clock()
                 session.commit()
-                return
+                return True
+        return False
 
 
 def main() -> None:

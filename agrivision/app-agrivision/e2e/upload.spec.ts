@@ -101,3 +101,26 @@ test("a lost connection is retried, then offers a retry button", async ({ page }
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(page).toHaveURL(/\/analysis\//);
 });
+
+test("a photo whose answer was lost is not called a duplicate", async ({ page }) => {
+  // the server keeps the photo, the page never hears about it
+  await page.evaluate(() => {
+    const send = window.fetch;
+    let lost = false;
+    window.fetch = async (input, init) => {
+      const answer = await send(input, init);
+      if (lost || !String(input).endsWith("/images")) return answer;
+      lost = true;
+      throw new TypeError("Failed to fetch");
+    };
+  });
+  await photoInput(page).setInputFiles(leaves("37_Tomato_healthy", 1));
+  await page.getByLabel("Email").fill("demo@example.com");
+  await submit(page).click();
+  await expect(page.getByRole("heading", { name: "Low risk: no disease found" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("heading", { name: "All photos (1)" })).toBeVisible();
+});
+
+test("the page says which crops it works for", async ({ page }) => {
+  await expect(page.getByText(/Works only for apple, .*potato, strawberry and tomato leaves/)).toBeVisible();
+});

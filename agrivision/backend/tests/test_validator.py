@@ -1,5 +1,5 @@
 import pytest
-from images import HEIC_HEADER, photo
+from images import HEIC_HEADER, phone_photo, photo
 
 from backend.services.validation.image_validator import check_photo
 
@@ -8,6 +8,7 @@ HEIC = "HEIC photos are not supported. Use JPEG, PNG or WebP."
 
 @pytest.mark.parametrize("name,data,message", [
     ("a.jpg", photo(), None),
+    ("IMG_0001.jpg", phone_photo(), None),
     ("a.png", photo(224, 224, "PNG"), None),
     ("a.webp", photo(kind="WEBP"), None),
     ("phone.jpg", photo(8064, 4900), None),  # 39.5 MP: a modern phone, wider than the old 4096 limit

@@ -3,7 +3,8 @@
 import { Camera, CloudUpload, Mail, Phone, User } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type ChangeEvent, type DragEvent, type FormEvent, type ReactNode, useRef, useState } from "react";
-import { ApiError, createAnalysis, startAnalysis, uploadPhoto } from "@/lib/api";
+import { ApiError, createAnalysis, newPhotoId, startAnalysis, uploadPhoto } from "@/lib/api";
+import { CROP_LIST } from "@/lib/crops";
 import PhotoList, { type Item } from "./PhotoList";
 
 const MAX_PHOTOS = 100;
@@ -22,7 +23,6 @@ function refusal(file: File): string | undefined {
 
 export default function UploadPanel() {
   const router = useRouter();
-  const nextId = useRef(0);
   const token = useRef<string | null>(null);
   const [items, setItems] = useState<Item[]>([]);
   const [message, setMessage] = useState<string | null>(null);
@@ -46,7 +46,7 @@ export default function UploadPanel() {
         continue;
       }
       if (!reason) room -= 1;
-      added.push({ id: nextId.current++, file, state: reason ? "refused" : "ready", reason });
+      added.push({ id: newPhotoId(), file, state: reason ? "refused" : "ready", reason });
     }
     setItems([...items, ...added]);
     setMessage(left ? `Only ${MAX_PHOTOS} photos fit in one analysis. ${left} ${left === 1 ? "was" : "were"} not added.` : null);
@@ -63,7 +63,7 @@ export default function UploadPanel() {
     add(Array.from(event.dataTransfer.files));
   }
 
-  const update = (id: number, change: Partial<Item>) =>
+  const update = (id: string, change: Partial<Item>) =>
     setItems((current) => current.map((item) => (item.id === id ? { ...item, ...change } : item)));
 
   /** Sends what is not sent yet, 4 photos at a time. */
@@ -75,7 +75,7 @@ export default function UploadPanel() {
       if (!item) return;
       update(item.id, { state: "sending" });
       try {
-        const { refused_reason } = await uploadPhoto(analysis, item.file);
+        const { refused_reason } = await uploadPhoto(analysis, item.id, item.file);
         if (!refused_reason) result.added += 1;
         update(item.id, refused_reason ? { state: "refused", reason: refused_reason } : { state: "added" });
       } catch (error) {
@@ -137,6 +137,7 @@ export default function UploadPanel() {
             <span className="font-light"> or drag &amp; drop</span>
           </p>
           <p className="text-sm text-gray-600">JPEG, PNG or WebP, up to 10 MB each, 100 photos at most</p>
+          <p className="text-sm">Works only for {CROP_LIST} leaves.</p>
           <FileButton label="Take a photo" onChange={choose} disabled={busy} capture="environment"
             className="mt-2 flex items-center gap-2 rounded-xl border border-gray-500/50 px-4 py-2 text-sm md:hidden">
             <Camera size={16} aria-hidden /> Take a photo

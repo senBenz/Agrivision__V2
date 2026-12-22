@@ -1,6 +1,7 @@
 """Alert email: the report itself, with the high-risk photos inside it."""
 
 import smtplib
+import ssl
 from email.message import EmailMessage
 from email.utils import make_msgid, parseaddr
 from html import escape
@@ -70,6 +71,6 @@ def send_alert(settings: Settings, analysis: Analysis, summary: dict, report: Re
     domain = parseaddr(settings.MAIL_FROM)[1].rpartition("@")[2]
     with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, local_hostname=domain, timeout=20) as server:
         if settings.SMTP_USER:
-            server.starttls()
+            server.starttls(context=ssl.create_default_context())
             server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
         server.send_message(message)

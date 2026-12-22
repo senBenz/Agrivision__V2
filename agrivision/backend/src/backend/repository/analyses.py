@@ -14,6 +14,8 @@ MAX_PHOTOS = 100
 MAX_FILES = 2 * MAX_PHOTOS  # refused files are listed too: keep that list bounded
 LEASE = timedelta(minutes=10)  # after this long without news, the worker is considered dead
 
+EMAIL_PATIENCE = timedelta(hours=24)  # how long a failed alert email is tried again
+
 
 class NotAllowed(Exception):
     """The analysis is not in a state that allows this; the message is for the farmer."""
@@ -40,9 +42,18 @@ class AnalysisRepo:
         return self.session.scalar(select(func.count()).select_from(Photo)
                                    .where(Photo.analysis_id == analysis.id, *where))
 
-    def add_photo(self, analysis: Analysis, filename: str, data: bytes, refused: str | None) -> Photo:
-        """Adds the row without committing: the caller stores the file first, then commits."""
+    def add_photo(self, analysis: Analysis, filename: str, data: bytes, refused: str | None,
+                  photo_id: uuid.UUID | None = None) -> Photo:
+        """Adds the row without committing: the caller stores the file first, then commits.
+
+        The app chooses photo_id: when an answer is lost and the photo sent again, the first row is returned.
+        """
         self._lock(analysis)
+        known = self.session.get(Photo, photo_id) if photo_id else None
+        if known is not None:
+            if known.analysis_id != analysis.id:
+                raise NotAllowed("This photo belongs to another analysis.")
+            return known
         if analysis.state != "uploading":
             raise NotAllowed("This analysis has already started.")
         usable, files = self._count(analysis, Photo.refused_reason.is_(None)), self._count(analysis)
@@ -51,7 +62,7 @@ class AnalysisRepo:
         digest = hashlib.sha256(data).hexdigest()
         if not refused and self._count(analysis, Photo.sha256 == digest, Photo.refused_reason.is_(None)):
             refused = "Already added."
-        photo = Photo(id=uuid.uuid4(), analysis_id=analysis.id, position=files + 1, filename=filename, sha256=digest,
+        photo = Photo(id=photo_id or uuid.uuid4(), analysis_id=analysis.id, position=files + 1, filename=filename, sha256=digest,
                       refused_reason=refused)
         if not refused:
             photo.tmp_key = f"tmp/{analysis.id}/{photo.id}"

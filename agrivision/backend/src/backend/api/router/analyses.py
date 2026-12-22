@@ -5,12 +5,12 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 
 from backend.db import Analysis, Photo
-from backend.repository.analyses import AnalysisRepo, NotAllowed
+from backend.repository.analyses import EMAIL_PATIENCE, AnalysisRepo, NotAllowed
 from backend.repository.s3_bucket import PhotoMissing, PhotoStore
 from backend.services.decision import load_rules
 from backend.services.labels import label_for
@@ -58,14 +58,15 @@ def create(body: NewAnalysis, session: SessionDep) -> dict:
 
 
 @router.post("/{token}/images", status_code=201)
-def upload(image: UploadFile, analysis: AnalysisDep, session: SessionDep, store: StoreDep) -> dict:
+def upload(image: UploadFile, analysis: AnalysisDep, session: SessionDep, store: StoreDep,
+           photo_id: Annotated[uuid.UUID | None, Form()] = None) -> dict:
     data = image.file.read(MAX_BYTES + 1)
     filename = "".join(c for c in image.filename or "" if c.isprintable())[-200:] or "photo"
     try:
-        photo = AnalysisRepo(session).add_photo(analysis, filename, data, check_photo(filename, data))
+        photo = AnalysisRepo(session).add_photo(analysis, filename, data, check_photo(filename, data), photo_id)
     except NotAllowed as error:
         raise HTTPException(409, str(error)) from None
-    if photo.tmp_key:
+    if photo.tmp_key and analysis.state == "uploading":  # a repeated upload stores the same bytes again
         store.put(photo.tmp_key, data, "application/octet-stream")
     session.commit()
     return {"id": photo.id, "filename": photo.filename, "refused_reason": photo.refused_reason}
@@ -86,9 +87,18 @@ def read(analysis: AnalysisDep) -> dict:
     return {
         "state": analysis.state, "done": sum(p.status is not None for p in usable), "total": len(usable),
         "risk": analysis.risk, "summary": analysis.summary, "report": analysis.report,
-        "model_version": analysis.model_version, "error": analysis.error, "created_at": analysis.created_at,
+        "model_version": analysis.model_version, "error": analysis.error, "email": _email(analysis), "created_at": analysis.created_at,
         "photos": [_photo(p) for p in analysis.photos],
     }
+
+
+def _email(analysis: Analysis) -> str | None:
+    """What happened to the alert email. None: this analysis sends none."""
+    if analysis.state != "done" or analysis.risk != "high":
+        return None
+    if analysis.notified_at:
+        return "sent"
+    return "pending" if datetime.now(UTC) < analysis.finished_at + EMAIL_PATIENCE else "failed"
 
 
 def _expired(photo: Photo) -> bool:

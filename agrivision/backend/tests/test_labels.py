@@ -1,3 +1,6 @@
+import re
+from pathlib import Path
+
 import pytest
 
 from backend.services.labels import Label, label_for
@@ -60,3 +63,12 @@ def test_label_names():
 def test_unknown_label_is_an_error():
     with pytest.raises(KeyError):
         label_for("99_Banana_Panama")
+
+
+def test_app_lists_the_crops_the_model_knows_healthy_and_diseased():
+    kinds: dict[str, set[bool]] = {}
+    for name in MODEL_LABELS:
+        kinds.setdefault(label_for(name).crop, set()).add(label_for(name).disease is None)
+    both = sorted(crop.lower() for crop, seen in kinds.items() if len(seen) == 2)
+    shown = (Path(__file__).parents[2] / "app-agrivision/lib/crops.ts").read_text()
+    assert re.findall(r'"([a-z ]+)"', shown) == both

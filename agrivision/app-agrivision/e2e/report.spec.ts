@@ -89,3 +89,18 @@ test("an unknown link says so", async ({ page }) => {
   await page.goto("/analysis/nope");
   await expect(page.getByRole("heading", { name: "Analysis not found" })).toBeVisible();
 });
+
+test("the report says whether the alert email was sent", async ({ page }) => {
+  const high = { risk: "high", summary: { risk: "high", alerts: [LATE_BLIGHT], diseases: [LATE_BLIGHT] } };
+  await openReport(page, { ...high, email: "sent" });
+  await expect(page.getByText("We also sent this report to you by email.")).toBeVisible();
+  await page.unroute("**/api/analyses/test-token");
+  await openReport(page, { ...high, email: "pending" });
+  await expect(page.getByText("We could not email this alert to you.")).toBeVisible();
+});
+
+test("low risk with unclear photos does not promise too much", async ({ page }) => {
+  await openReport(page, { summary: { uncertain: 4 } });
+  await expect(page.getByRole("heading", { name: "Low risk: no disease found in the clear photos" })).toBeVisible();
+  await expect(page.getByText(/only valid for apple, .* and tomato/)).toBeVisible();
+});

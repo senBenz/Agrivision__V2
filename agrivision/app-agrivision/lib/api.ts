@@ -34,6 +34,7 @@ export type AnalysisView = {
   report: { explanation: string; next_steps: string[] } | null;
   model_version: number | null;
   error: string | null;
+  email: "sent" | "pending" | "failed" | null;
   created_at: string;
   photos: PhotoView[];
 };
@@ -60,11 +61,24 @@ export function createAnalysis(contact: Contact): Promise<{ token: string }> {
   return call("", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(contact) });
 }
 
-/** Tries 3 times when the connection or the server fails; a refusal by the server is final. */
-export async function uploadPhoto(token: string, file: File): Promise<{ refused_reason: string | null }> {
+/** crypto.randomUUID only exists on https and localhost. */
+export function newPhotoId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+    .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+}
+
+/**
+ * Tries 3 times when the connection or the server fails; a refusal by the server is final.
+ * The same id on every try lets the server recognise a photo whose first answer was lost.
+ */
+export async function uploadPhoto(token: string, photoId: string, file: File): Promise<{ refused_reason: string | null }> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       const body = new FormData();
+      body.append("photo_id", photoId);
       body.append("image", file);
       return await call(`/${token}/images`, { method: "POST", body });
     } catch (error) {

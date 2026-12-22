@@ -4,7 +4,7 @@ import io
 
 from PIL import Image, UnidentifiedImageError
 
-FORMATS = ("JPEG", "PNG", "WEBP")
+FORMATS = ("JPEG", "MPO", "PNG", "WEBP")  # MPO: a phone JPEG with a second picture inside
 MAX_BYTES = 10 * 1024 * 1024
 MIN_SIDE = 224             # the model's input size
 MAX_PIXELS = 40_000_000    # the model's own limit

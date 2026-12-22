@@ -160,3 +160,31 @@ def test_photo_view_names_crop_and_disease(client, token, session):
     view = client.get(f"/analyses/{token}").json()["photos"]
     assert [(p["crop"], p["disease"], p["check_again"]) for p in view] == [
         ("Tomato", "Late blight", False), ("Tomato", "Late blight", True), ("Tomato", None, False)]
+
+
+def test_repeated_upload_returns_the_first_answer(client, token, store):
+    # the answer got lost on the way and the app sends the photo again
+    form = {"files": {"image": ("leaf.jpg", leaf(1))}, "data": {"photo_id": str(uuid.uuid4())}}
+    first, again = (client.post(f"/analyses/{token}/images", **form) for _ in range(2))
+    assert first.status_code == again.status_code == 201
+    assert first.json() == again.json() and first.json()["id"] == form["data"]["photo_id"]
+    assert first.json()["refused_reason"] is None
+    assert len(client.get(f"/analyses/{token}").json()["photos"]) == len(store.list("tmp/")) == 1
+
+
+def test_photo_id_of_another_analysis_is_409(client, token):
+    form = {"files": {"image": ("leaf.jpg", leaf(1))}, "data": {"photo_id": str(uuid.uuid4())}}
+    client.post(f"/analyses/{token}/images", **form)
+    other = client.post("/analyses", json={"email": "b@example.com"}).json()["token"]
+    assert client.post(f"/analyses/{other}/images", **form).status_code == 409
+
+
+@pytest.mark.parametrize("risk,notified,hours,expected", [
+    ("high", True, 1, "sent"), ("high", False, 1, "pending"), ("high", False, 25, "failed"), ("low", False, 1, None)])
+def test_view_tells_what_happened_to_the_email(client, token, session, risk, notified, hours, expected):
+    analysis = session.scalar(select(Analysis).where(Analysis.token == token))
+    analysis.state, analysis.risk = "done", risk
+    analysis.finished_at = datetime.now(UTC) - timedelta(hours=hours)
+    analysis.notified_at = analysis.finished_at if notified else None
+    session.commit()
+    assert client.get(f"/analyses/{token}").json()["email"] == expected

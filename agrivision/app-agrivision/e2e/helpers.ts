@@ -28,7 +28,7 @@ const SUMMARY = {
 /** Opens a report with chosen content, for states that are hard to produce for real. */
 export async function openReport(page: Page, view: { summary?: object; [key: string]: unknown }) {
   const body = {
-    state: "done", done: 10, total: 10, risk: "low", model_version: 2, error: null, photos: [photo({})],
+    state: "done", done: 10, total: 10, risk: "low", model_version: 2, error: null, email: null, photos: [photo({})],
     created_at: "2026-12-22T10:00:00Z",
     report: { explanation: "Explanation text.", next_steps: ["First step."], written_by: "llm" },
     ...view, summary: { ...SUMMARY, ...view.summary },

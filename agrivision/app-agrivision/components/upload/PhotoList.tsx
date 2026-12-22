@@ -1,7 +1,7 @@
 import { Check, LoaderCircle, X } from "lucide-react";
 
 export type Item = {
-  id: number;
+  id: string;
   file: File;
   state: "ready" | "sending" | "added" | "refused" | "failed";
   reason?: string;
@@ -10,7 +10,7 @@ export type Item = {
 export default function PhotoList({ items, busy, onRemove }: {
   items: Item[];
   busy: boolean;
-  onRemove: (id: number) => void;
+  onRemove: (id: string) => void;
 }) {
   return (
     <ul className="max-h-72 divide-y divide-gray-500/20 overflow-y-auto rounded-2xl border border-gray-500/30">

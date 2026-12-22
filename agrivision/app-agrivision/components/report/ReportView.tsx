@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element -- private photos served by the backend, already small */
 import type { AnalysisView, Risk } from "@/lib/api";
 import { photoUrl } from "@/lib/api";
+import { CROP_LIST } from "@/lib/crops";
 import { NewAnalysis } from "./AnalysisPage";
 import PhotoTable from "./PhotoTable";
 import { diseaseName, names, percent } from "./words";
@@ -20,7 +21,7 @@ export default function ReportView({ token, view }: { token: string; view: Analy
     high: `High risk: ${names(summary.alerts)} found`,
     medium: `Medium risk: ${names(summary.diseases)} found`,
     uncertain: "No clear result",
-    low: "Low risk: no disease found",
+    low: summary.uncertain ? "Low risk: no disease found in the clear photos" : "Low risk: no disease found",
   }[risk];
   const kept = view.photos.filter((photo) => photo.image);
   const again = view.photos.filter((photo) => photo.check_again);
@@ -33,6 +34,12 @@ export default function ReportView({ token, view }: { token: string; view: Analy
         <div role={risk === "high" ? "alert" : undefined} className={`rounded-2xl p-5 ${LOOK[risk]}`}>
           <h1 className="text-2xl font-semibold text-balance">{title}</h1>
         </div>
+        {view.email === "sent" && <p className="mt-3 text-sm">We also sent this report to you by email.</p>}
+        {(view.email === "pending" || view.email === "failed") && (
+          <p className="mt-3 text-sm font-medium text-red-700">
+            We could not email this alert to you. Save the link of this page to find it again.
+          </p>
+        )}
         <dl className="mt-4 grid grid-cols-4 rounded-2xl border border-gray-500/30 py-3 text-center">
           {totals.map(([label, count]) => (
             <div key={label} className="flex flex-col-reverse">
@@ -85,7 +92,7 @@ export default function ReportView({ token, view }: { token: string; view: Analy
         <ul className="mt-2 list-disc space-y-1 pl-5">
           {report.next_steps.map((step) => <li key={step}>{step}</li>)}
         </ul>
-        <p className="mt-6 text-sm text-gray-600">This is an aid, not an expert diagnosis.</p>
+        <p className="mt-6 text-sm text-gray-600">This is an aid, not an expert diagnosis. It is only valid for {CROP_LIST}.</p>
       </section>
 
       <section>

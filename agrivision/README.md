@@ -32,6 +32,7 @@ The platform combines a modern web interface, a FastAPI backend, and a computer 
 - **38 classes**: 26 diseases and 12 healthy classes, on 14 crops.
 - **Honest answers:** below 80% confidence, a photo is "unclear, take another one", never a diagnosis.
 - **High-risk alerts by email**, with the report, the photos, the disease and the confidence.
+- **No lost alert:** an email that cannot be sent is tried again for 24 hours, and the report says so.
 - **Privacy:** photos are deleted after the analysis. Only high-risk ones are kept, for 30 days.
 
 ## 🚀 Start
@@ -51,7 +52,7 @@ docker compose up -d --build --wait
 | http://localhost:9001 | MinIO console (user and password in `.env`) |
 | http://localhost:8001/docs | API documentation |
 
-The report text uses [Ollama](https://ollama.com) on the host: `ollama pull qwen2.5:3b`. Without it, a fixed text is used.
+The report text uses [Ollama](https://ollama.com) on the host: `ollama pull qwen2.5:3b`. Without it, a fixed text is used. The model only explains high and medium risks: in tests it called unclear photos healthy, so the other reports always use the fixed text.
 
 `docker compose down` stops everything. Adding `-v` also deletes all analyses and photos.
 
@@ -118,7 +119,8 @@ On a Mac, 22 December 2026: 100 small PlantVillage photos from upload to report 
 ## ⚠️ Known limits
 
 - **Field photos:** the model learned from PlantVillage, mostly single leaves on a plain background. Expect lower accuracy on photos taken in a field.
-- **Only 38 classes:** for another plant or disease, the model still picks one of them, sometimes with confidence.
+- **Only the crops it knows:** for another plant or disease, the model still picks one of its 38 classes, sometimes with confidence.
+- **9 crops in practice:** apple, bell pepper, cherry, corn, grape, peach, potato, strawberry and tomato. The model never learned a disease for blueberry, raspberry and soybean, nor a healthy leaf for orange and squash: any orange leaf looks like citrus greening to it.
 - **No login:** anyone who has a report's link can read it.
 - **iPhone HEIC photos** are refused, with a message.
 

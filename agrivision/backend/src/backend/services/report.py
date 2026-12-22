@@ -76,8 +76,8 @@ def _problem(answer: _Answer, summary: dict) -> str | None:
 
 
 def write_report(summary: dict, llm: LlmClient | None) -> Report:
-    # unclear photos: a small model tends to call them healthy, so the fixed text is always used
-    raw = llm.ask_json(PROMPT, json.dumps(summary)) if llm and summary["risk"] != "uncertain" else None
+    # without a disease to explain, a small model calls unclear photos healthy: the fixed text is always used
+    raw = llm.ask_json(PROMPT, json.dumps(summary)) if llm and summary["risk"] in ("high", "medium") else None
     if raw is not None:
         try:
             answer = _Answer.model_validate(raw)
@@ -85,7 +85,7 @@ def write_report(summary: dict, llm: LlmClient | None) -> Report:
         except ValidationError as error:
             problem = f"wrong shape ({error.error_count()} errors)"
         if problem is None:
-            return Report(answer.explanation, _required_steps(answer.next_steps, summary), "llm")
+            return _complete(answer.explanation, answer.next_steps, summary, "llm")
         log.warning(f"LLM answer refused, using the template: {problem}")
     return _template(summary)
 
@@ -97,15 +97,18 @@ def names(items: list[dict]) -> str:
 
 
 RETAKE = "Take new photos of the unclear leaves: one leaf at a time, close up, in daylight."
+UNCLEAR = "Some photos were too unclear to judge, so they may hide a problem."
 CHECK_AGAIN = "Check again the photos listed first: a serious disease is possible but not certain."
 EXPERT = "Ask a local farming expert to confirm before you treat anything."
 
 
-def _required_steps(steps: list[str], summary: dict) -> list[str]:
-    """Steps that must never depend on the LLM."""
+def _complete(text: str, steps: list[str], summary: dict, written_by: Literal["llm", "template"]) -> Report:
+    """Adds what must never depend on the LLM."""
+    if summary["uncertain"] and summary["risk"] != "uncertain":
+        text = f"{text} {UNCLEAR}"
     first = [CHECK_AGAIN] if summary["check_again"] else []
     last = [RETAKE] if summary["uncertain"] and RETAKE not in steps else []
-    return first + steps + last
+    return Report(text, first + steps + last, written_by)
 
 
 def _template(summary: dict) -> Report:
@@ -126,4 +129,4 @@ def _template(summary: dict) -> Report:
     else:
         text = "There is no sign of a known disease in the clear photos."
         steps = ["Keep checking your plants regularly.", "If you see damage these photos do not show, send new ones."]
-    return Report(text, _required_steps(steps, summary), "template")
+    return _complete(text, steps, summary, "template")
