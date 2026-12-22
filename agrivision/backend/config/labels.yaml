@@ -1,0 +1,39 @@
+# Model label -> what the farmer reads. A new model with new classes needs new lines here.
+00_Apple_Apple_scab: {crop: Apple, disease: Scab}
+01_Apple_Black_rot: {crop: Apple, disease: Black rot}
+02_Apple_Cedar_apple_rust: {crop: Apple, disease: Cedar apple rust}
+03_Apple_healthy: {crop: Apple, disease: null}
+04_Blueberry_healthy: {crop: Blueberry, disease: null}
+05_Cherry_including_sour_Powdery_mildew: {crop: Cherry, disease: Powdery mildew}
+06_Cherry_including_sour_healthy: {crop: Cherry, disease: null}
+07_Corn_maize_Cercospora_leaf_spot_Gray_leaf_spot: {crop: Corn, disease: Gray leaf spot}
+08_Corn_maize_Common_rust: {crop: Corn, disease: Common rust}
+09_Corn_maize_Northern_Leaf_Blight: {crop: Corn, disease: Northern leaf blight}
+10_Corn_maize_healthy: {crop: Corn, disease: null}
+11_Grape_Black_rot: {crop: Grape, disease: Black rot}
+12_Grape_Esca_Black_Measles: {crop: Grape, disease: Esca (black measles)}
+13_Grape_Leaf_blight_Isariopsis_Leaf_Spot: {crop: Grape, disease: Leaf blight}
+14_Grape_healthy: {crop: Grape, disease: null}
+15_Orange_Haunglongbing_Citrus_greening: {crop: Orange, disease: Citrus greening}
+16_Peach_Bacterial_spot: {crop: Peach, disease: Bacterial spot}
+17_Peach_healthy: {crop: Peach, disease: null}
+18_Pepper_bell_Bacterial_spot: {crop: Bell pepper, disease: Bacterial spot}
+19_Pepper_bell_healthy: {crop: Bell pepper, disease: null}
+20_Potato_Early_blight: {crop: Potato, disease: Early blight}
+21_Potato_Late_blight: {crop: Potato, disease: Late blight}
+22_Potato_healthy: {crop: Potato, disease: null}
+23_Raspberry_healthy: {crop: Raspberry, disease: null}
+24_Soybean_healthy: {crop: Soybean, disease: null}
+25_Squash_Powdery_mildew: {crop: Squash, disease: Powdery mildew}
+26_Strawberry_Leaf_scorch: {crop: Strawberry, disease: Leaf scorch}
+27_Strawberry_healthy: {crop: Strawberry, disease: null}
+28_Tomato_Bacterial_spot: {crop: Tomato, disease: Bacterial spot}
+29_Tomato_Early_blight: {crop: Tomato, disease: Early blight}
+30_Tomato_Late_blight: {crop: Tomato, disease: Late blight}
+31_Tomato_Leaf_Mold: {crop: Tomato, disease: Leaf mold}
+32_Tomato_Septoria_leaf_spot: {crop: Tomato, disease: Septoria leaf spot}
+33_Tomato_Spider_mites_Two_spotted_spider_mite: {crop: Tomato, disease: Spider mites}
+34_Tomato_Target_Spot: {crop: Tomato, disease: Target spot}
+35_Tomato_Tomato_Yellow_Leaf_Curl_Virus: {crop: Tomato, disease: Yellow leaf curl virus}
+36_Tomato_Tomato_mosaic_virus: {crop: Tomato, disease: Mosaic virus}
+37_Tomato_healthy: {crop: Tomato, disease: null}
