@@ -13,7 +13,7 @@ This is a student project. It must run and be demonstrated on one Mac.
 - Use the model released by our own training pipeline, and record its version with every result.
 - Give a usable report even when the LLM or the email server is down.
 
-**Not in this version:** farmer accounts, a native mobile app, cloud hosting, Grad-CAM, n8n, treatment dosages, retraining on farmers' photos, IoT sensors. Temperature and humidity can later become an extra input to the decision engine.
+**Not in this version** (confirmed by the team: not in the architecture): farmer accounts, a native mobile app, cloud hosting, Grad-CAM, n8n, treatment dosages, retraining on farmers' photos, IoT sensors. Temperature and humidity can later become an extra input to the decision engine.
 
 **What would make it a failure:** a wrong diagnosis shown as certain, photos kept longer than promised, or photos dropped without telling the farmer.
 
@@ -65,7 +65,7 @@ Docker Compose starts everything except Ollama, which runs on the Mac. **(call)*
 
 ## What happens to an analysis
 
-1. The app creates an analysis with name, email and optional phone, and receives a private link.
+1. The app creates an analysis with an email address, needed to send the alert, and receives a private link. Name and phone are optional. **(call)**
 2. It uploads the photos one at a time, so there is a real progress bar and one bad photo does not fail the rest.
 3. The farmer starts the analysis. States: `uploading`, `queued`, `processing`, `done`, `failed`.
 4. The worker validates, predicts, decides, builds the summary, writes the report, saves it, notifies, then cleans up.
@@ -121,9 +121,9 @@ The severe list and the outbreak numbers are starting values. Someone with crop 
 
 - **Every analysis** ends with a report in the app: risk level, totals, diseases found, one line per photo (file name, result, confidence), refused photos, model version and the LLM text.
 - **All numbers and risk levels come from the rules.** The LLM only writes the explanation and general next steps. The report says it is an aid, not an expert diagnosis.
-- **High risk** also shows an alert banner and sends an email with up to 5 photos, the predicted disease, the confidence and the link. **(call)** Other analyses send no email.
+- **High risk** also shows an alert banner and sends the report by email, with the photos inside it (decided by the team, as the brief asks). The email holds the risk level, the totals, the explanation, and up to 5 high-risk photos, each with its predicted disease and confidence. The link opens the full report. **(call)** Other analyses send no email.
 - **(call)** In development, email goes to Mailpit, a local test inbox. A real mail server only needs settings.
-- **(call)** App and reports are in English, as most of the current page is.
+- App and reports are in English (decided by the team).
 
 ## Screens
 
@@ -153,7 +153,7 @@ The existing look is kept.
 | `high-risk/` copies | by MinIO after 30 days; the report then says "photo expired" |
 | Results and farmer details | kept until deleted by hand **(call)** |
 
-- **(call)** There is no login. The report opens with a long random link, so anyone who has the link can see it.
+- There is no login (decided by the team). The report opens with a long random link, so anyone who has the link can see it.
 - The photo bucket is private: photos are only served through the backend.
 
 ## Testing
