@@ -37,4 +37,5 @@ pipeline = ["zenml>=0.100.0"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # "src" keeps imports working when iCloud hides the installed .pth file
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]

@@ -3,9 +3,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from sqlalchemy.orm import sessionmaker
 
+from backend.api.router.analyses import router
 from backend.db import create_tables, make_engine
 from backend.repository.s3_bucket import PhotoStore
 from backend.Settings import Settings
+
+
+MAX_REQUEST_BYTES = 12 * 1024 * 1024  # one photo of 10 MB, plus the form around it
 
 
 class ApiGateway:
@@ -38,7 +42,10 @@ class ApiGateway:
             yield
             engine.dispose()
 
-        app = FastAPI(title=settings.APP_NAME, version=settings.APP_VERSION, debug=settings.DEBUG, lifespan=lifespan)
+        app = FastAPI(title=settings.APP_NAME, version=settings.APP_VERSION, debug=settings.DEBUG, lifespan=lifespan,
+                      max_body_size=MAX_REQUEST_BYTES)
+
+        app.include_router(router)
 
         @app.get("/health")
         def health() -> dict:
