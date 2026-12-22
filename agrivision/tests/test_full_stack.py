@@ -60,7 +60,7 @@ def emails(address: str) -> list[dict]:
 
 @pytest.mark.parametrize("name,risk", [("healthy", "low"), ("outbreak", "high"), ("severe", "high"), ("mixed", None)])
 def test_demo_set(photos, bucket, name, risk):
-    before = {o.key for o in bucket.objects.filter(Prefix="high-risk/")}
+    before = {o.key for o in bucket.objects.all()}  # may include someone's unfinished upload
     address, view = analyse(photos / name)
     summary = view["summary"]
     assert summary["total"] == sum(SETS[name].values())
@@ -69,10 +69,11 @@ def test_demo_set(photos, bucket, name, risk):
         assert view["risk"] == risk
     assert view["model_version"] == 2
 
-    kept = {o.key for o in bucket.objects.filter(Prefix="high-risk/")} - before
+    new = {o.key for o in bucket.objects.all()} - before
+    kept = {key for key in new if key.startswith("high-risk/")}
     shown = [p for p in view["photos"] if p["image"]]
     assert len(kept) == len(shown)
-    assert list(bucket.objects.filter(Prefix="tmp/")) == []
+    assert new == kept  # nothing of this analysis is left in tmp/
 
     if view["risk"] == "high":
         alerts = {(a["crop"], a["disease"]) for a in summary["alerts"]}
