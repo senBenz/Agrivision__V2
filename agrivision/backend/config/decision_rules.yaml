@@ -1,0 +1,18 @@
+# When is a photo sure, and when is an analysis high risk?
+# Starting values: someone with crop knowledge should review them.
+
+# Below this confidence a photo is "uncertain". Measured on 760 unseen PlantVillage photos:
+# 99% correct at 0.80 or more, 58% below.
+min_confidence: 0.80
+
+# Outbreak: the same disease on at least this many photos AND this share of that crop's sure photos
+outbreak_photos: 3
+outbreak_share: 0.20
+
+# One sure photo of these is enough for an alert: they spread fast or cannot be cured
+severe:
+  - 21_Potato_Late_blight
+  - 30_Tomato_Late_blight
+  - 15_Orange_Haunglongbing_Citrus_greening
+  - 35_Tomato_Tomato_Yellow_Leaf_Curl_Virus
+  - 36_Tomato_Tomato_mosaic_virus
