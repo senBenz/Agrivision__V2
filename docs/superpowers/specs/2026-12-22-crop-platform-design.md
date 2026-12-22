@@ -1,6 +1,6 @@
 # Crop disease platform: design
 
-Status: waiting for approval. Items marked **(call)** were chosen by Claude, not by the team: check these first.
+Status: approved on 2026-12-22. Items marked **(call)** were chosen by Claude and accepted with the design.
 
 ## Intent
 
