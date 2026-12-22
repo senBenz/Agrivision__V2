@@ -23,3 +23,7 @@ def _labels() -> dict[str, Label]:
 
 def label_for(model_label: str) -> Label:
     return _labels()[model_label]
+
+
+def all_diseases() -> set[str]:
+    return {label.disease for label in _labels().values() if label.disease}
