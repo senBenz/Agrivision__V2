@@ -2,7 +2,7 @@
 
 import smtplib
 from email.message import EmailMessage
-from email.utils import make_msgid
+from email.utils import make_msgid, parseaddr
 from html import escape
 
 from backend.db import Analysis
@@ -66,7 +66,9 @@ text-decoration:none">Open the full report</a></p>
 def send_alert(settings: Settings, analysis: Analysis, summary: dict, report: Report, photos: list[Picture]) -> None:
     """Raises OSError or SMTPException when the mail server does not take the message."""
     message = build_message(settings, analysis, summary, report, photos)
-    with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=20) as server:
+    # naming ourselves avoids a DNS lookup that can take 10 seconds
+    domain = parseaddr(settings.MAIL_FROM)[1].rpartition("@")[2]
+    with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, local_hostname=domain, timeout=20) as server:
         if settings.SMTP_USER:
             server.starttls()
             server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)

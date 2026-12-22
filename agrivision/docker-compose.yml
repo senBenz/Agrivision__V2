@@ -58,8 +58,6 @@ services:
 
   mailpit:  # test inbox: http://localhost:8025
     image: axllent/mailpit:latest
-    environment:
-      MP_SMTP_DISABLE_RDNS: "true"  # reverse DNS made every message from the host wait 10 s
     ports: ["127.0.0.1:1025:1025", "127.0.0.1:8025:8025"]
     restart: unless-stopped
 
@@ -94,6 +92,20 @@ services:
     depends_on:
       api: {condition: service_healthy}  # it creates the tables
       model: {condition: service_healthy}
+
+  web:  # http://localhost:3000
+    build:
+      context: ./app-agrivision
+      args: {BACKEND_URL: "http://api:8000"}
+    image: agrivision-web
+    ports: ["127.0.0.1:3000:3000"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:3000/"]
+      interval: 5s
+      retries: 10
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
 
 volumes:
   postgres:
