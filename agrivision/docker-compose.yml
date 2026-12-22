@@ -1,0 +1,90 @@
+# The whole platform: `cp .env.example .env && docker compose up -d --build`
+# Ollama (report text) runs on the host; without it, reports use the fixed template.
+name: agrivision
+
+x-backend: &backend
+  build: ./backend
+  image: agrivision-backend
+  environment: &backend-env
+    DEBUG: "false"
+    APP_NAME: AgriVision AI
+    APP_VERSION: 0.1.0
+    AWS_DEFAULT_REGION: us-east-1
+    AWS_ACCESS_KEY_ID: ${MINIO_USER:?copy .env.example to .env}
+    AWS_SECRET_ACCESS_KEY: ${MINIO_PASSWORD:?copy .env.example to .env}
+    S3_ENDPOINT_URL: http://minio:9000
+    S3_BUCKET_NAME: bucket-agrivision
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?copy .env.example to .env}:${POSTGRES_PASSWORD:?copy .env.example to .env}@postgres:5432/agrivision
+    MODEL_URL: ${MODEL_URL:-http://model:8000}
+    OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+    LLM_MODEL: ${LLM_MODEL:-qwen2.5:3b}
+    SMTP_HOST: ${SMTP_HOST:-mailpit}
+    SMTP_PORT: ${SMTP_PORT:-1025}
+    SMTP_USER: ${SMTP_USER:-}
+    SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    MAIL_FROM: ${MAIL_FROM:-AgriVision AI <alerts@agrivision.local>}
+    PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?copy .env.example to .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env}
+      POSTGRES_DB: agrivision
+    ports: ["127.0.0.1:55432:5432"]
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d agrivision"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
+
+  minio:
+    image: pgsty/minio:latest
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: ${MINIO_USER:?copy .env.example to .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:?copy .env.example to .env}
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    volumes: [minio:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:9000/minio/health/live || mc ready local"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
+
+  mailpit:  # test inbox: http://localhost:8025
+    image: axllent/mailpit:latest
+    ports: ["127.0.0.1:1025:1025", "127.0.0.1:8025:8025"]
+    restart: unless-stopped
+
+  model:  # built by the training pipeline's Release agent
+    image: localhost:5000/crop-disease:v2
+    pull_policy: never
+    ports: ["127.0.0.1:8002:8000"]
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      start_period: 60s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    <<: *backend
+    ports: ["127.0.0.1:8001:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      start_period: 20s
+      retries: 10
+    depends_on:
+      postgres: {condition: service_healthy}
+      minio: {condition: service_healthy}
+
+volumes:
+  postgres:
+  minio:

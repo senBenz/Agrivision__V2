@@ -1,9 +1,13 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
-from loguru import logger as log
-from backend.api.router.Images import router as upload_router
-from datetime import datetime
-from backend.api.router.Images import router
+from sqlalchemy.orm import sessionmaker
+
+from backend.db import create_tables, make_engine
+from backend.repository.s3_bucket import PhotoStore
 from backend.Settings import Settings
+
+
 class ApiGateway:
     # ASGI ---(http)---> Uvicorn -----> Startless ----> FastApi
     # Startless is an ASGI framework that provides all web application
@@ -21,21 +25,23 @@ class ApiGateway:
     4- Uvicorn converts that back to a standard HTTP response and sends it to the client.
     5- 🎉 The client receives the final response
     """
-    def log_function(func):
-       def wrapper(*args,**kwargs):
-          log.info(f"the api gateway has been invokend")
-          return func(*args,**kwargs)
-       return wrapper
-    @log_function
+
     @staticmethod
-    def create_app(settings: Settings)->FastAPI:
-        try:
-         app = FastAPI(
-            title=settings.APP_NAME,
-            version=settings.APP_VERSION,
-            debug=settings.DEBUG
-         )
-         app.include_router(router)
-         return app
-        except RuntimeError as error:
-            log.error(f"error when create the application ")
+    def create_app(settings: Settings) -> FastAPI:
+        @asynccontextmanager
+        async def lifespan(app: FastAPI):
+            engine = make_engine(settings.DATABASE_URL)
+            create_tables(engine)
+            store = PhotoStore(settings)
+            store.ensure_bucket()
+            app.state.sessions, app.state.store = sessionmaker(engine, expire_on_commit=False), store
+            yield
+            engine.dispose()
+
+        app = FastAPI(title=settings.APP_NAME, version=settings.APP_VERSION, debug=settings.DEBUG, lifespan=lifespan)
+
+        @app.get("/health")
+        def health() -> dict:
+            return {"status": "ok"}
+
+        return app

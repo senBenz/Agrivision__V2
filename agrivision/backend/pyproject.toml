@@ -9,11 +9,17 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "boto3>=1.45.6",
+    "email-validator>=2.2",
     "fastapi>=0.168.3",
+    "httpx>=0.28",
     "loguru>=0.8.0",
     "pillow>=13.0.0",
+    "psycopg[binary]>=3.2",
+    "pydantic-settings>=2.6",
+    "python-multipart>=0.0.20",
+    "pyyaml>=6.0",
+    "sqlalchemy>=2.0",
     "uvicorn>=0.58.0",
-    "zenml>=0.100.0",
 ]
 
 [project.scripts]
@@ -22,3 +28,13 @@ backend = "backend:main"
 [build-system]
 requires = ["uv_build>=0.13.1,<0.14.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+# Model pipelines only: the API and the worker do not import it.
+pipeline = ["zenml>=0.100.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# "src" keeps imports working when iCloud hides the installed .pth file
+pythonpath = ["src"]

@@ -1,65 +1,58 @@
-from loguru import logger
+"""Photo storage in MinIO, through the S3 API.
+
+    tmp/<analysis id>/        every uploaded photo; deleted after notification, or after 1 day
+    high-risk/<analysis id>/  small copies of the photos behind an alert; deleted after 30 days
+"""
+
 import boto3
+from botocore.exceptions import ClientError
+
 from backend.Settings import Settings
-from fastapi import UploadFile
-class S3_objectStorage:
-    _s3_object = None
-    # load the env
-    def __init__(self):
+
+TMP, HIGH_RISK = "tmp/", "high-risk/"
+EXPIRY_DAYS = {TMP: 1, HIGH_RISK: 30}
+
+
+class PhotoMissing(LookupError):
+    pass
+
+
+class PhotoStore:
+    def __init__(self, settings: Settings):
+        self.bucket = settings.S3_BUCKET_NAME
+        self.client = boto3.client(
+            "s3", endpoint_url=settings.S3_ENDPOINT_URL, region_name=settings.AWS_DEFAULT_REGION,
+            aws_access_key_id=settings.AWS_ACCESS_KEY_ID, aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
+        )
+
+    def ensure_bucket(self) -> None:
         try:
-            settings = Settings.load_env()
-            #Cela signifie que _s3_object est partagé entre les instances.
-            self.__class__._s3_object = boto3.resource(
-                "s3",
-                endpoint_url=settings.S3_ENDPOINT_URL,
-                aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
-                aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
-                region_name=settings.AWS_DEFAULT_REGION,
-            )
-            self.check_bucket_exist(
-                settings.S3_BUCKET_NAME
-            )
-        except Exception as expection:
-            logger.error(f"error when try ot make the connection to the object storage {expection}")
-            #raise Exception(f"error expection to the object s3 storage")
-    # check the bucket if exist in the s3 obejct storage
-    @classmethod
-    def check_bucket_exist(cls,bucket_name: str)->bool:
+            self.client.create_bucket(Bucket=self.bucket)
+        except (self.client.exceptions.BucketAlreadyOwnedByYou, self.client.exceptions.BucketAlreadyExists):
+            pass
+        self.client.put_bucket_lifecycle_configuration(Bucket=self.bucket, LifecycleConfiguration={"Rules": [
+            {"ID": prefix.strip("/"), "Status": "Enabled", "Filter": {"Prefix": prefix}, "Expiration": {"Days": days}}
+            for prefix, days in EXPIRY_DAYS.items()]})
+
+    def expiry_days(self) -> dict[str, int]:
+        rules = self.client.get_bucket_lifecycle_configuration(Bucket=self.bucket)["Rules"]
+        return {rule["Filter"]["Prefix"]: rule["Expiration"]["Days"] for rule in rules}
+
+    def put(self, key: str, data: bytes, content_type: str) -> None:
+        self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
+
+    def get(self, key: str) -> bytes:
         try:
-            return any(
-                bucket_name == bucetks.name
-                for bucetks in cls._s3_object.buckets.all()
-            )
-        except Exception as exception:
-            logger.error(f"error when load the bucket")
-    # upload the files into object storage
-    @staticmethod
-    def check_create_object_storage(object_name: str,bucket_name:str)->bool:
-        try:
-            response = S3_objectStorage._s3_object.meta.client.list_objects_v2(
-                Bucket=bucket_name,
-                Prefix=object_name,
-                MaxKeys = 1
-            )
-            return "Contents" in response
-        except Exception as exception:
-            logger.error(f"erro when check the object")
+            return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+        except ClientError as error:
+            if error.response["Error"]["Code"] in ("NoSuchKey", "404"):
+                raise PhotoMissing(key) from None
             raise
-    @classmethod 
-    def upload_content(cls,user_name:str,bucket_name:str = "bucket-agrivision"):
-         try:
-             bucket = cls._s3_object.Bucket(bucket_name)
-             
-             folder_name = f"images/user_images/oussama/"
-             logger.info(f"the folder name ois {folder_name}")
-             if not S3_objectStorage.check_create_object_storage(object_name=folder_name,bucket_name="bucket-agrivision"):
-                 bucket.put_object(Key=folder_name)
-                 logger.success(f"folder created")
-             else:
-                 logger.success(f"Folder already exists")
-             bucket.upload_file(
-    "/Users/mac/Documents/Project/ai_project/AgriVision_AI/backend/.python-version",
-    f"{folder_name}.python-version"
-)
-         except Exception as exception:
-             logger.error(f"error when try to upload the files {exception} ")            
+
+    def list(self, prefix: str) -> list[str]:
+        pages = self.client.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix)
+        return [item["Key"] for page in pages for item in page.get("Contents", [])]
+
+    def delete_prefix(self, prefix: str) -> None:
+        for key in self.list(prefix):
+            self.client.delete_object(Bucket=self.bucket, Key=key)
