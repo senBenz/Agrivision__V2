@@ -148,3 +148,15 @@ def test_photo_of_another_analysis_is_404(client, token, session, store):
 def test_huge_request_is_413(client, token, session):
     assert send(client, token, b"\0" * (13 * 1024 * 1024)).status_code == 413
     assert send(client, token, b"\0" * (11 * 1024 * 1024)).json()["refused_reason"] == "Over 10 MB."
+
+
+def test_photo_view_names_crop_and_disease(client, token, session):
+    for n, label, confidence, status in ((1, "30_Tomato_Late_blight", .97, "diseased"),
+                                         (2, "30_Tomato_Late_blight", .6, "uncertain"),
+                                         (3, "37_Tomato_healthy", .95, "healthy")):
+        row = session.get(Photo, uuid.UUID(send(client, token, leaf(n)).json()["id"]))
+        row.label, row.confidence, row.status = label, confidence, status
+    session.commit()
+    view = client.get(f"/analyses/{token}").json()["photos"]
+    assert [(p["crop"], p["disease"], p["check_again"]) for p in view] == [
+        ("Tomato", "Late blight", False), ("Tomato", "Late blight", True), ("Tomato", None, False)]

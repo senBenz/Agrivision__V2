@@ -58,6 +58,8 @@ services:
 
   mailpit:  # test inbox: http://localhost:8025
     image: axllent/mailpit:latest
+    environment:
+      MP_SMTP_DISABLE_RDNS: "true"  # reverse DNS made every message from the host wait 10 s
     ports: ["127.0.0.1:1025:1025", "127.0.0.1:8025:8025"]
     restart: unless-stopped
 
@@ -84,6 +86,14 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
       minio: {condition: service_healthy}
+
+  worker:
+    <<: *backend
+    command: python -m backend.worker
+    stop_grace_period: 60s  # let it finish the current analysis
+    depends_on:
+      api: {condition: service_healthy}  # it creates the tables
+      model: {condition: service_healthy}
 
 volumes:
   postgres:

@@ -3,14 +3,16 @@
 import hashlib
 import secrets
 import uuid
+from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from backend.db import Analysis, Job, Photo
 
 MAX_PHOTOS = 100
 MAX_FILES = 2 * MAX_PHOTOS  # refused files are listed too: keep that list bounded
+LEASE = timedelta(minutes=10)  # after this long without news, the worker is considered dead
 
 
 class NotAllowed(Exception):
@@ -65,3 +67,14 @@ class AnalysisRepo:
             analysis.state = "queued"
             self.session.add(Job(analysis_id=analysis.id))
         self.session.commit()
+
+    def claim_job(self, now: datetime) -> Job | None:
+        """Take the oldest free job. A job another worker is taking right now is skipped, not waited for."""
+        job = self.session.scalar(
+            select(Job).where(~Job.done, or_(Job.locked_until.is_(None), Job.locked_until <= now))
+            .order_by(Job.id).limit(1).with_for_update(skip_locked=True))
+        if job is not None:
+            job.attempts += 1
+            job.locked_until = now + LEASE
+        self.session.commit()
+        return job

@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 from backend.db import Analysis, Photo
 from backend.repository.analyses import AnalysisRepo, NotAllowed
 from backend.repository.s3_bucket import PhotoMissing, PhotoStore
+from backend.services.decision import load_rules
+from backend.services.labels import label_for
 from backend.services.validation.image_validator import MAX_BYTES, check_photo
 
 router = APIRouter(prefix="/analyses", tags=["analyses"])
@@ -25,6 +27,8 @@ def get_session(request: Request) -> Iterator[Session]:
 def get_store(request: Request) -> PhotoStore:
     return request.app.state.store
 
+
+RULES = load_rules()
 
 SessionDep = Annotated[Session, Depends(get_session)]
 StoreDep = Annotated[PhotoStore, Depends(get_store)]
@@ -92,9 +96,12 @@ def _expired(photo: Photo) -> bool:
 
 
 def _photo(photo: Photo) -> dict:
+    label = label_for(photo.label) if photo.label else None
     return {
         "id": photo.id, "filename": photo.filename, "refused_reason": photo.refused_reason, "status": photo.status,
-        "confidence": photo.confidence,
+        "confidence": photo.confidence, "crop": label and label.crop, "disease": label and label.disease,
+        # unclear, but the likely disease is a serious one: shown first
+        "check_again": photo.status == "uncertain" and photo.label in RULES.severe,
         "image": None if not photo.kept_key else "expired" if _expired(photo) else "available",
     }
 
