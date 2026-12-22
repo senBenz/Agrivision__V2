@@ -100,3 +100,15 @@ def test_invalid_llm_config_falls_back(storage, dataset):
     assert report["config_decided_by"] == "rules"
     assert report["config"] == QUICK.model_dump()
 
+
+
+def test_training_shows_each_epoch_and_logs_curves_to_mlflow(storage, dataset, tmp_path, capsys):
+    from mlflow.tracking import MlflowClient
+
+    _, report = run_training_agent(dataset, storage, ModelRegistry(storage, "crop-disease"), config=QUICK)
+
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("epoch ")]
+    assert len(lines) == report["epochs_run"] == 2
+    assert all(k in lines[0] for k in ("epoch 1/2", "loss", "val_accuracy", "learning_rate", "s"))
+    history = MlflowClient().get_metric_history(report["mlflow_run_id"], "val_accuracy")
+    assert [point.step for point in history] == [1, 2]

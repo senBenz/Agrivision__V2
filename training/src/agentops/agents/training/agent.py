@@ -8,10 +8,12 @@ import os
 import platform
 import subprocess
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
 import mlflow
+
 import numpy as np
 from loguru import logger as log
 from pydantic import ValidationError
@@ -75,6 +77,25 @@ def _image_dataset(folder: Path, classes: list[str], config: ModelConfig, shuffl
     return dataset.prefetch(tf.data.AUTOTUNE)
 
 
+def _epoch_progress(epochs: int):
+    """A Keras callback printing one line per epoch, so a long run shows how it is going."""
+    import keras
+
+    class EpochProgress(keras.callbacks.Callback):
+        def on_epoch_begin(self, epoch, logs=None):
+            self.started = time.perf_counter()
+
+        def on_epoch_end(self, epoch, logs=None):
+            logs = logs or {}
+            rate = float(keras.ops.convert_to_numpy(self.model.optimizer.learning_rate))
+            values = " ".join(f"{key} {logs[key]:.4f}" for key in ("loss", "accuracy", "val_loss", "val_accuracy")
+                              if key in logs)
+            print(f"epoch {epoch + 1}/{epochs} {time.perf_counter() - self.started:.0f}s {values} "
+                  f"learning_rate {rate:.0e}", flush=True)
+
+    return EpochProgress()
+
+
 def run_training_agent(dataset: DatasetRef, storage, registry, llm=None, author: str = "",
                        config: ModelConfig | None = None) -> tuple[ModelRef, dict]:
     """`config` is the configuration used when no LLM answers validly (default: DEFAULT_CONFIG)."""
@@ -115,7 +136,8 @@ def run_training_agent(dataset: DatasetRef, storage, registry, llm=None, author:
         history = model.fit(train, validation_data=validation, epochs=config.epochs, class_weight=class_weight,
                             shuffle=False,  # the tf.data dataset already reshuffles every epoch
                             callbacks=[keras.callbacks.EarlyStopping(monitor="val_loss", patience=3,
-                                                                     restore_best_weights=True)],
+                                                                     restore_best_weights=True),
+                                       _epoch_progress(config.epochs)],
                             verbose=0)
 
         y_true = np.concatenate([labels.numpy() for _, labels in test])
@@ -131,6 +153,8 @@ def run_training_agent(dataset: DatasetRef, storage, registry, llm=None, author:
     with mlflow.start_run() as run:
         mlflow.log_params({**config.model_dump(), "seed": SEED, "classes": len(classes)})
         mlflow.log_metrics(metrics)
+        for step, values in enumerate(zip(*history.history.values()), start=1):  # curves, one point per epoch
+            mlflow.log_metrics(dict(zip(history.history, map(float, values))), step=step)
         mlflow.set_tags({"dataset_version": dataset.version, "git_commit": commit,
                          "author": author, "config_decided_by": decided_by})
 
