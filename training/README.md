@@ -126,7 +126,7 @@ Settings: `--training-config '{"fine_tune_layers": 30, "epochs": 20, "learning_r
 | Calibration error | 0.022 | 0.008 |
 | Weakest class (recall) | Tomato Early blight 0.58 | Corn Cercospora 0.85 (Tomato Early blight 0.90) |
 | Behaviour tests | 10 of 11 (rotation 10.2%) | 11 of 11 |
-| Gate | rejected | **low risk**, all 8 rules pass, waiting for human approval |
+| Gate | rejected | **low risk**, all 8 rules pass; approved and deployed on minikube |
 
 Peak memory of the run: 2.5 GB.
 

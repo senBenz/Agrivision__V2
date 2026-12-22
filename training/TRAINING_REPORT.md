@@ -15,7 +15,7 @@ What happened in the two training runs of 21 and 22 December 2026, why they diff
 | Behaviour tests | 10 of 11 | **11 of 11** |
 | Gate decision | **rejected** | **low risk**: all 8 rules pass |
 | Registry version | v1 | v2 |
-| Status | rejected | waiting for human approval, then release |
+| Status | rejected | approved and **deployed** on minikube (2026-12-22) |
 
 The first model looked good overall (95%), but it recognised one tomato disease barely more than half the time, and it was slightly too sensitive to rotated photos. The gate rejected it. Letting the last 30 layers of the pretrained network adapt to leaves, with a smaller learning rate, fixed both problems.
 
@@ -127,7 +127,7 @@ The three options were:
 2. **Disk full.** The second attempt failed in the Data agent: `No space left on device`, with only 1.3 GB free on the Mac.
    - **Cause:** the stopped attempt had left its extracted training images (1.2 GB) in the temporary folder. A stopped run does not clean up after itself.
    - **Fix:** that folder and 142 MB of test leftovers were deleted, giving 2.6 GB free, and the run was started again.
-   - **Still open:** the disk remains nearly full. Freeing space is advised before the next run (for example `uv cache prune`, 6.6 GB of cache).
+   - **Since then:** about 19 GB were free on the evening of 22 December. If space runs short again, `uv cache prune` can help (6.6 GB of cache at the time of the incident).
 
 ## 4. Run 2: fine-tuned backbone (2026-12-22)
 
@@ -205,19 +205,37 @@ All 8 rules pass:
 - `min_accuracy`, `min_macro_f1`, `no_weak_class`, `weak_class_review`, `calibrated`, `model_tests_pass`;
 - `no_regression` and `limited_drift`, which pass when there is nothing to compare with (no model in production yet).
 
-The run waits for a person to approve it. Nothing is deployed automatically.
+The run then waited for a person to approve it: nothing is deployed automatically. The release is described in section 5.
 
 ### Resources
 - Data agent 21.1 s, training 1,311.5 s (21.9 min, 70 to 109 s per epoch), QA 24.3 s, total 22.7 min.
 - Peak memory 2.5 GB, on the CPU of the Mac.
 - Model file 9.2 MB, up from 4.6 MB for run 1. The fine-tuned model is about twice as big, which hasn't been investigated yet.
 
-## 5. Next steps
+## 5. Release of run 2 (2026-12-22)
 
-1. **Approve and release:** start Docker Desktop and minikube, then
-   `uv run agentops decide 20261222-150455-71bc5b --approve --by <name>`.
-   This builds the serving image, deploys it as a canary on Kubernetes, and smoke-tests it.
-2. **Free disk space** before the next run: about 2 GB is needed, and the Mac had 1.4 GB free during training.
+SAAD AAQIL approved the run at 15:51 UTC. The model is **deployed on the local minikube cluster** since 21:17 UTC, as `localhost:5000/crop-disease:v2`.
+
+| Step | Result | Time |
+|---|---|---|
+| Build the image and load it into minikube | ok | 20.6 s |
+| Deploy the canary (1 pod) | ok | 16.7 s |
+| Smoke test the canary (5 images) | ok, 399 ms (limit 500 ms) | 0.6 s |
+| Promote to stable (3 pods) | ok | 16.4 s |
+| Remove the canary | ok | 0.1 s |
+
+After the release, the 3 stable pods were ready and the service's `/health` answered `{"status":"ok","version":2}`.
+
+**Incident: the first release attempt did not finish.** Its log stops at 16:56 UTC, while the image was being loaded into minikube; the cause is not known. Nothing had been deployed, but the run stayed at "running", a status `agentops decide` refuses. The release was resumed in the evening:
+- the image was copied into minikube directly (`docker save` piped into `docker load`), so the times above do not include that copy;
+- a temporary script ran only the release step, with the approval already recorded. Nothing was retrained.
+
+**To watch:** the smoke test took 399 ms of the 500 ms allowed. On a busy machine, a later release could go over the limit and be rolled back.
+
+## 6. Next steps
+
+1. **Resume interrupted releases:** add a command for it to `agentops`; today it needs a script.
+2. **Check disk space** before the next run: about 2 GB is needed. The Mac had 1.4 GB free during training, and about 19 GB on the evening of 22 December.
 3. **Possible improvements** for the corn and late blight confusions: more images of those classes, a larger backbone (MobileNetV3 large), or fine-tuning more layers.
 4. **Compare with the from-scratch CNN** (`notebooks/imageClassifier.ipynb`) once it has been trained in Colab.
 
@@ -228,6 +246,7 @@ The run waits for a person to approve it. Nothing is deployed automatically.
 | Models (run 1, run 2) | `~/.local/share/crop-training/storage/registry/crop-disease/v1`, `v2` (`model.keras` + `metadata.json`) |
 | QA reports | `~/.local/share/crop-training/storage/reports/qa/<run id>.json` |
 | Gate decisions | `~/.local/share/crop-training/storage/reports/gate/<run id>.json` |
+| Release report (run 2) | `~/.local/share/crop-training/storage/reports/release/<run id>.md` and `.json` |
 | Dataset version `00430e2804f8` | `~/.local/share/crop-training/storage/datasets/plantvillage/` |
 | MLflow runs and curves | `~/.local/share/crop-training/mlruns`. To view: `uv run mlflow ui`, then http://127.0.0.1:5000, experiment `crop-disease`. Per-epoch curves exist for run 2 only (added between the runs). |
 | Pipeline run history | `~/.local/share/crop-training/runs.db`, or `uv run agentops status <run id>` |
