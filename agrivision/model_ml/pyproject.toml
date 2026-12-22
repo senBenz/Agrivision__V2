@@ -1,0 +1,19 @@
+[project]
+name = "model-ml"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "hamdane1548", email = "oussamahamdane80@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "torch>=2.16.0",
+]
+
+[project.scripts]
+model-ml = "model_ml:main"
+
+[build-system]
+requires = ["uv_build>=0.13.1,<0.14.0"]
+build-backend = "uv_build"

@@ -1,0 +1,108 @@
+```gitignore
+# ==============================
+# Python cache files
+# ==============================
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+
+# Python test and runtime caches
+.pytest_cache/
+**/.pytest_cache/
+.mypy_cache/
+**/.mypy_cache/
+.ruff_cache/
+**/.ruff_cache/
+.tox/
+.nox/
+
+# Python build and packaging
+*.egg-info/
+dist/
+build/
+.eggs/
+wheels/
+pip-wheel-metadata/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Jupyter
+.ipynb_checkpoints/
+**/.ipynb_checkpoints/
+
+# ==============================
+# Frontend - Next.js / React
+# ==============================
+node_modules/
+**/node_modules/
+
+.next/
+**/.next/
+
+out/
+**/out/
+
+.turbo/
+**/.turbo/
+
+.vercel/
+
+# Build outputs
+.next-build/
+build/
+coverage/
+
+# TypeScript
+*.tsbuildinfo
+next-env.d.ts
+
+# Package manager logs
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ==============================
+# IDE
+# ==============================
+.idea/
+.vscode/
+
+# ==============================
+# OS
+# ==============================
+.DS_Store
+Thumbs.db
+
+# ==============================
+# Coverage and test reports
+# ==============================
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+nosetests.xml
+
+# ==============================
+# Logs
+# ==============================
+*.log
+logs/
+
+# ==============================
+# ML artifacts and datasets
+# ==============================
+ml/data/
+ml/artifacts/
+*.pth
+*.pt
+*.onnx
