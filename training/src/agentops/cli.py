@@ -1,7 +1,8 @@
 """Command line: agentops <command>.
 
     seed                          upload the PlantVillage pipeline batch and platform fingerprints (raw bucket)
-    run <raw key> [--mode M]      run the pipeline until the quality gate / human approval
+    run <raw key> [--mode M] [--training-config JSON]
+                                  run the pipeline until the quality gate / human approval
     decide <run id> --approve|--reject --by NAME [--comment TEXT]
     status <run id>               print a run's status and events
     ui [--port 8501]              start the web interface
@@ -43,6 +44,24 @@ def seed(storage, data_dir: Path) -> list[str]:
     return uploaded
 
 
+def parse_training_config(text: str):
+    """--training-config: a JSON object of ModelConfig fields; the others come from DEFAULT_CONFIG."""
+    import json
+
+    from pydantic import ValidationError
+
+    from agentops.agents.training.pipeline import DEFAULT_CONFIG, ModelConfig
+
+    try:
+        fields = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise SystemExit(f"--training-config is not valid JSON: {error}") from None
+    try:
+        return ModelConfig(**(DEFAULT_CONFIG.model_dump() | fields))
+    except (ValidationError, TypeError) as error:
+        raise SystemExit(f"--training-config: {error}") from None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agentops")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -50,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     run = commands.add_parser("run")
     run.add_argument("raw_key")
     run.add_argument("--mode", choices=["agentic", "classic"], default="agentic")
+    run.add_argument("--training-config", help='JSON of training settings, e.g. \'{"fine_tune_layers": 30}\'')
     decide = commands.add_parser("decide")
     decide.add_argument("run_id")
     choice = decide.add_mutually_exclusive_group(required=True)
@@ -79,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     pipeline = build_pipeline()
 
     if args.command == "run":
+        if args.training_config:
+            pipeline.deps.training_config = parse_training_config(args.training_config)
         run_id = pipeline.start(args.raw_key, mode=args.mode)
         record = pipeline.deps.runstore.get(run_id)
         _print(record)

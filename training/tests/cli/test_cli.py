@@ -31,3 +31,15 @@ def test_seed_uploads_batch_and_fingerprints(storage, tmp_path):
 def test_seed_without_a_split_explains_what_to_run(storage, tmp_path):
     with pytest.raises(SystemExit, match="split_plantvillage.py"):
         seed(storage, tmp_path / "missing")
+
+
+def test_training_config_option_is_validated():
+    from agentops.cli import parse_training_config
+
+    config = parse_training_config('{"fine_tune_layers": 30, "epochs": 20, "learning_rate": 1e-4}')
+    assert (config.backbone, config.fine_tune_layers, config.epochs, config.learning_rate) == \
+        ("mobilenet_v3_small", 30, 20, 1e-4)
+    with pytest.raises(SystemExit, match="fine_tune_layers"):
+        parse_training_config('{"fine_tune_layers": 500}')
+    with pytest.raises(SystemExit, match="not valid JSON"):
+        parse_training_config("{fine_tune_layers: 30}")
